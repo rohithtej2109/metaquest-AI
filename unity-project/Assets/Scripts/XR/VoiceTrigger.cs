@@ -144,8 +144,8 @@ namespace VoiceSceneBuilder.XR
                 }
                 else if (!geminiConfigured)
                 {
-                    if (backendStatusText != null) backendStatusText.text = "Backend: Online — add GEMINI_API_KEY in backend/.env";
-                    if (backendStatusDot != null) backendStatusDot.color = WarnAmber;
+                    if (backendStatusText != null) backendStatusText.text = "Backend: Ready (Local Mode — add GEMINI_API_KEY for AI)";
+                    if (backendStatusDot != null) backendStatusDot.color = AccentCyan;
                 }
                 else
                 {

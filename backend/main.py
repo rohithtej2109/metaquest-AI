@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from google import genai
 
+from local_fallback import parse_command_local, transcribe_wav_windows
 from schemas import (
     ParseAudioRequest,
     ParseAudioResponse,
@@ -14,7 +15,7 @@ from schemas import (
     ToolCall,
 )
 
-load_dotenv()
+load_dotenv(override=True)
 
 SYSTEM_INSTRUCTION = """You translate spoken XR scene-building commands into Unity scene tool calls.
 Rules:
@@ -26,29 +27,36 @@ Rules:
 app = FastAPI(title="Voice 3D Scene Builder Backend")
 
 _client: Optional[genai.Client] = None
+_cached_key: Optional[str] = None
 
 
-def get_client() -> genai.Client:
-    global _client
+def _resolve_api_key() -> str:
     load_dotenv(override=True)
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key or api_key == "your_key_here":
-        raise HTTPException(
-            status_code=503,
-            detail="GEMINI_API_KEY is not configured. Copy backend/.env.example to backend/.env and set GEMINI_API_KEY.",
-        )
-    if _client is None:
+    for var_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        val = os.getenv(var_name, "").strip()
+        if val and val != "your_key_here":
+            return val
+    return ""
+
+
+def get_client() -> Optional[genai.Client]:
+    global _client, _cached_key
+    api_key = _resolve_api_key()
+    if not api_key:
+        return None
+    if _client is None or _cached_key != api_key:
         _client = genai.Client(api_key=api_key)
+        _cached_key = api_key
     return _client
 
 
 @app.get("/health")
 def health() -> dict[str, object]:
-    load_dotenv(override=True)
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = _resolve_api_key()
     return {
         "status": "ok",
-        "gemini_configured": bool(api_key and api_key != "your_key_here"),
+        "gemini_configured": bool(api_key),
+        "mode": "gemini" if api_key else "local_fallback",
         "model": os.getenv("GEMINI_MODEL", "gemini-4-hydrogen"),
     }
 
@@ -56,8 +64,15 @@ def health() -> dict[str, object]:
 @app.post("/parse-command", response_model=list[ToolCall])
 def parse_command(req: ParseCommandRequest) -> list[ToolCall]:
     client = get_client()
-    model = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+    if client is None:
+        return parse_command_local(
+            req.transcript,
+            req.hit_point,
+            req.selected_object_id or "",
+            req.available_assets,
+        )
 
+    model = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
     user_context = {
         "transcript": req.transcript,
         "hit_point": req.hit_point,
@@ -90,8 +105,22 @@ def parse_command(req: ParseCommandRequest) -> list[ToolCall]:
 @app.post("/parse-audio", response_model=ParseAudioResponse)
 def parse_audio(req: ParseAudioRequest) -> ParseAudioResponse:
     client = get_client()
-    model = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+    if client is None:
+        import base64
 
+        wav_bytes = base64.b64decode(req.audio_base64)
+        transcript = transcribe_wav_windows(wav_bytes)
+        if not transcript:
+            return ParseAudioResponse(transcript="", commands=[])
+        commands = parse_command_local(
+            transcript,
+            req.hit_point,
+            req.selected_object_id or "",
+            req.available_assets,
+        )
+        return ParseAudioResponse(transcript=transcript, commands=commands)
+
+    model = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
     try:
         transcribe_interaction = client.interactions.create(
             model=model,
