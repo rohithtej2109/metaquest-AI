@@ -1,0 +1,79 @@
+import json
+import os
+from typing import Optional
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
+from google import genai
+
+from schemas import ParseCommandRequest, SCENE_TOOLS, ToolCall
+
+load_dotenv()
+
+SYSTEM_INSTRUCTION = """You translate spoken XR scene-building commands into Unity scene tool calls.
+Rules:
+1. NEVER invent raw 3D coordinates. Always use the exact supplied `hit_point` [x, y, z] for `spawn_object` or `move_object`.
+2. NEVER invent object IDs. For edits (`move_object`, `rotate_object`, `scale_object`, `set_material_color`, `delete_object`), use the exact supplied `selected_object_id`, OR `"last_spawned"` if modifying an object spawned earlier in the same command.
+3. For `spawn_object`, choose `asset_id` ONLY from `available_assets`.
+4. Emit one or more tool calls in execution order. Do not reply with plain text."""
+
+app = FastAPI(title="Voice 3D Scene Builder Backend")
+
+_client: Optional[genai.Client] = None
+
+
+def get_client() -> genai.Client:
+    global _client
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key or api_key == "your_key_here":
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY is not configured. Copy backend/.env.example to backend/.env and set GEMINI_API_KEY.",
+        )
+    if _client is None:
+        _client = genai.Client(api_key=api_key)
+    return _client
+
+
+@app.get("/health")
+def health() -> dict[str, object]:
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    return {
+        "status": "ok",
+        "gemini_configured": bool(api_key and api_key != "your_key_here"),
+        "model": os.getenv("GEMINI_MODEL", "gemini-4-hydrogen"),
+    }
+
+
+@app.post("/parse-command", response_model=list[ToolCall])
+def parse_command(req: ParseCommandRequest) -> list[ToolCall]:
+    client = get_client()
+    model = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+
+    user_context = {
+        "transcript": req.transcript,
+        "hit_point": req.hit_point,
+        "selected_object_id": req.selected_object_id or "",
+        "available_assets": req.available_assets,
+    }
+
+    try:
+        interaction = client.interactions.create(
+            model=model,
+            system_instruction=SYSTEM_INSTRUCTION,
+            input=json.dumps(user_context),
+            tools=SCENE_TOOLS,
+            generation_config={"tool_choice": "any"},
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Gemini API error: {exc}") from exc
+
+    tool_calls: list[ToolCall] = []
+    for step in getattr(interaction, "steps", []) or []:
+        if getattr(step, "type", None) == "function_call":
+            args = getattr(step, "arguments", None) or {}
+            if isinstance(args, str):
+                args = json.loads(args)
+            tool_calls.append(ToolCall(tool=step.name, args=dict(args)))
+
+    return tool_calls

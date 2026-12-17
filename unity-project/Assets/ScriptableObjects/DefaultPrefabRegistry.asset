@@ -1,0 +1,21 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c2cefc658c1c8ac4cbe798da197fa5ef, type: 3}
+  m_Name: DefaultPrefabRegistry
+  m_EditorClassIdentifier: Assembly-CSharp::VoiceSceneBuilder.Core.PrefabRegistry
+  entries:
+  - assetId: chair_modern
+    prefab: {fileID: 1107551944508737541, guid: d8e7e0268e3a38149a3ce28cb62800fd, type: 3}
+  - assetId: table_wood
+    prefab: {fileID: 4717327736247451725, guid: 565e0c7fe1a3a2d459c561fee8c009c9, type: 3}
+  - assetId: lamp_floor
+    prefab: {fileID: 7836127276830158445, guid: e826ea607b007754c94257ceec749f93, type: 3}
