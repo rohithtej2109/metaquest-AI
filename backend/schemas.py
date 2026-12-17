@@ -25,6 +25,30 @@ class ToolCall(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
 
 
+class ParseAudioRequest(BaseModel):
+    audio_base64: str = Field(..., min_length=1, description="Base64-encoded WAV audio clip")
+    mime_type: str = Field(default="audio/wav", description="Audio MIME type")
+    hit_point: list[float] = Field(
+        default_factory=lambda: [0.0, 0.0, 1.5],
+        min_length=3,
+        max_length=3,
+        description="3D world hit point [x, y, z] from SpatialPointer",
+    )
+    selected_object_id: Optional[str] = Field(
+        default="",
+        description="Currently targeted object ID from SpatialPointer",
+    )
+    available_assets: list[str] = Field(
+        default_factory=list,
+        description="Valid asset_id keys from Unity PrefabRegistry",
+    )
+
+
+class ParseAudioResponse(BaseModel):
+    transcript: str
+    commands: list[ToolCall] = Field(default_factory=list)
+
+
 SCENE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",

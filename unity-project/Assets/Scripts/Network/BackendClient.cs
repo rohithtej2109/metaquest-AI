@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Text;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 using UnityEngine.Networking;
 
@@ -11,7 +12,8 @@ namespace VoiceSceneBuilder.Network
     public class BackendClient : MonoBehaviour
     {
         [SerializeField] private string endpointUrl = "http://127.0.0.1:8000/parse-command";
-        [SerializeField] private int timeoutSeconds = 20;
+        [SerializeField] private string audioEndpointUrl = "http://127.0.0.1:8000/parse-audio";
+        [SerializeField] private int timeoutSeconds = 25;
 
         [Serializable]
         private class ParseCommandPayload
@@ -22,18 +24,17 @@ namespace VoiceSceneBuilder.Network
             public List<string> available_assets;
         }
 
-        public void ParseCommand(
-            string transcript,
-            Vector3 hitPoint,
-            string selectedObjectId,
-            List<string> availableAssets,
-            Action<string> onSuccess,
-            Action<string> onError)
+        [Serializable]
+        private class ParseAudioPayload
         {
-            StartCoroutine(PostCommandCoroutine(transcript, hitPoint, selectedObjectId, availableAssets, onSuccess, onError));
+            public string audio_base64;
+            public string mime_type;
+            public float[] hit_point;
+            public string selected_object_id;
+            public List<string> available_assets;
         }
 
-        private IEnumerator PostCommandCoroutine(
+        public void ParseCommand(
             string transcript,
             Vector3 hitPoint,
             string selectedObjectId,
@@ -49,10 +50,48 @@ namespace VoiceSceneBuilder.Network
                 available_assets = availableAssets ?? new List<string>()
             };
 
-            string jsonBody = JsonConvert.SerializeObject(payload);
+            StartCoroutine(PostJsonCoroutine(endpointUrl, JsonConvert.SerializeObject(payload), onSuccess, onError));
+        }
+
+        public void ParseAudioCommand(
+            byte[] wavBytes,
+            Vector3 hitPoint,
+            string selectedObjectId,
+            List<string> availableAssets,
+            Action<string, string> onSuccess,
+            Action<string> onError)
+        {
+            var payload = new ParseAudioPayload
+            {
+                audio_base64 = Convert.ToBase64String(wavBytes),
+                mime_type = "audio/wav",
+                hit_point = new[] { hitPoint.x, hitPoint.y, hitPoint.z },
+                selected_object_id = selectedObjectId ?? string.Empty,
+                available_assets = availableAssets ?? new List<string>()
+            };
+
+            StartCoroutine(PostJsonCoroutine(
+                audioEndpointUrl,
+                JsonConvert.SerializeObject(payload),
+                responseText =>
+                {
+                    var obj = JObject.Parse(responseText);
+                    string transcript = obj["transcript"]?.ToString() ?? string.Empty;
+                    string commandsJson = obj["commands"]?.ToString(Formatting.None) ?? "[]";
+                    onSuccess?.Invoke(transcript, commandsJson);
+                },
+                onError));
+        }
+
+        private IEnumerator PostJsonCoroutine(
+            string url,
+            string jsonBody,
+            Action<string> onSuccess,
+            Action<string> onError)
+        {
             byte[] rawBody = Encoding.UTF8.GetBytes(jsonBody);
 
-            using var req = new UnityWebRequest(endpointUrl, UnityWebRequest.kHttpVerbPOST);
+            using var req = new UnityWebRequest(url, UnityWebRequest.kHttpVerbPOST);
             req.uploadHandler = new UploadHandlerRaw(rawBody);
             req.downloadHandler = new DownloadHandlerBuffer();
             req.timeout = timeoutSeconds;

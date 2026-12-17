@@ -30,6 +30,9 @@ namespace VoiceSceneBuilder.XR
 
         private void Update()
         {
+#if UNITY_EDITOR
+            UpdateEditorCameraFly();
+#endif
             Ray ray = GetPointerRay();
             Vector3 endPoint = ray.origin + ray.direction * defaultFallbackDistance;
             SelectedObject = null;
@@ -50,6 +53,32 @@ namespace VoiceSceneBuilder.XR
 
             CurrentHitPoint = endPoint;
             UpdateVisuals(ray.origin, endPoint, hitSelectable);
+        }
+
+        private static void UpdateEditorCameraFly()
+        {
+            var cam = Camera.main;
+            var mouse = Mouse.current;
+            var kb = Keyboard.current;
+            if (cam == null || mouse == null || kb == null) return;
+
+            if (mouse.rightButton.isPressed)
+            {
+                Vector2 delta = mouse.delta.ReadValue() * 0.15f;
+                Vector3 euler = cam.transform.localEulerAngles;
+                float pitch = euler.x > 180f ? euler.x - 360f : euler.x;
+                pitch = Mathf.Clamp(pitch - delta.y, -80f, 80f);
+                cam.transform.localEulerAngles = new Vector3(pitch, euler.y + delta.x, 0f);
+
+                Vector3 move = Vector3.zero;
+                if (kb.wKey.isPressed) move += cam.transform.forward;
+                if (kb.sKey.isPressed) move -= cam.transform.forward;
+                if (kb.dKey.isPressed) move += cam.transform.right;
+                if (kb.aKey.isPressed) move -= cam.transform.right;
+                if (kb.eKey.isPressed) move += Vector3.up;
+                if (kb.qKey.isPressed) move -= Vector3.up;
+                cam.transform.position += move.normalized * (3f * Time.deltaTime);
+            }
         }
 
         private Ray GetPointerRay()

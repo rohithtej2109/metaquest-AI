@@ -6,7 +6,13 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from google import genai
 
-from schemas import ParseCommandRequest, SCENE_TOOLS, ToolCall
+from schemas import (
+    ParseAudioRequest,
+    ParseAudioResponse,
+    ParseCommandRequest,
+    SCENE_TOOLS,
+    ToolCall,
+)
 
 load_dotenv()
 
@@ -77,3 +83,41 @@ def parse_command(req: ParseCommandRequest) -> list[ToolCall]:
             tool_calls.append(ToolCall(tool=step.name, args=dict(args)))
 
     return tool_calls
+
+
+@app.post("/parse-audio", response_model=ParseAudioResponse)
+def parse_audio(req: ParseAudioRequest) -> ParseAudioResponse:
+    client = get_client()
+    model = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+
+    try:
+        transcribe_interaction = client.interactions.create(
+            model=model,
+            input=[
+                {
+                    "type": "text",
+                    "text": "Transcribe the spoken user command verbatim as plain text. Return only the transcript.",
+                },
+                {
+                    "type": "audio",
+                    "data": req.audio_base64,
+                    "mime_type": req.mime_type,
+                },
+            ],
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Gemini transcription error: {exc}") from exc
+
+    transcript = (getattr(transcribe_interaction, "output_text", None) or "").strip()
+    if not transcript:
+        return ParseAudioResponse(transcript="", commands=[])
+
+    commands = parse_command(
+        ParseCommandRequest(
+            transcript=transcript,
+            hit_point=req.hit_point,
+            selected_object_id=req.selected_object_id,
+            available_assets=req.available_assets,
+        )
+    )
+    return ParseAudioResponse(transcript=transcript, commands=commands)
