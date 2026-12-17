@@ -22,6 +22,8 @@ namespace VoiceSceneBuilder.XR
         public string SelectedObjectId { get; private set; } = string.Empty;
         public GameObject SelectedObject { get; private set; }
 
+        private bool _usingEditorMouse;
+
         private void Reset()
         {
             rayOrigin = transform;
@@ -84,13 +86,15 @@ namespace VoiceSceneBuilder.XR
         private Ray GetPointerRay()
         {
             Transform origin = rayOrigin != null ? rayOrigin : transform;
+            _usingEditorMouse = false;
 
 #if UNITY_EDITOR
-            if (editorMouseFallback && Mouse.current != null && Camera.main != null)
+            if (editorMouseFallback && !UnityEngine.XR.XRSettings.isDeviceActive && Mouse.current != null && Camera.main != null)
             {
                 Vector2 mousePos = Mouse.current.position.ReadValue();
                 if (mousePos.x >= 0f && mousePos.y >= 0f && mousePos.x <= Screen.width && mousePos.y <= Screen.height)
                 {
+                    _usingEditorMouse = true;
                     return Camera.main.ScreenPointToRay(mousePos);
                 }
             }
@@ -111,19 +115,29 @@ namespace VoiceSceneBuilder.XR
 
         private void UpdateVisuals(Vector3 start, Vector3 end, bool hitSelectable)
         {
+            Color c = hitSelectable ? hitObjectColor : missColor;
+
             if (rayLine != null)
             {
-                rayLine.positionCount = 2;
-                rayLine.SetPosition(0, start);
-                rayLine.SetPosition(1, end);
-                Color c = hitSelectable ? hitObjectColor : missColor;
-                rayLine.startColor = c;
-                rayLine.endColor = c;
+                rayLine.enabled = !_usingEditorMouse;
+                if (rayLine.enabled)
+                {
+                    rayLine.positionCount = 2;
+                    rayLine.SetPosition(0, start);
+                    rayLine.SetPosition(1, end);
+                    rayLine.startColor = c;
+                    rayLine.endColor = c;
+                }
             }
 
             if (reticle != null)
             {
-                reticle.position = end;
+                reticle.position = end + Vector3.up * 0.01f;
+                var rend = reticle.GetComponent<Renderer>();
+                if (rend != null)
+                {
+                    rend.material.color = c;
+                }
             }
         }
     }

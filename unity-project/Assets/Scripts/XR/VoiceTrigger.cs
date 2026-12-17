@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using TMPro;
 using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
+using UnityEngine.XR;
 using VoiceSceneBuilder.Core;
 using VoiceSceneBuilder.Network;
 
@@ -19,9 +21,12 @@ namespace VoiceSceneBuilder.XR
         [SerializeField] private SceneCommandExecutor executor;
         [SerializeField] private CommandDispatcher dispatcher;
 
-        [Header("Desktop Test UI (Optional)")]
-        [SerializeField] private InputField promptInputField;
-        [SerializeField] private Text desktopStatusText;
+        [Header("Desktop Test UI (TextMeshPro)")]
+        [SerializeField] private TMP_InputField promptInputField;
+        [SerializeField] private TMP_Text desktopStatusText;
+        [SerializeField] private TMP_Text backendStatusText;
+        [SerializeField] private Image backendStatusDot;
+        [SerializeField] private TMP_Text selectedTargetText;
 
         [Header("PC Microphone (Editor / Desktop Testing)")]
         [SerializeField] private bool usePcMicrophone = true;
@@ -42,6 +47,11 @@ namespace VoiceSceneBuilder.XR
         private AudioClip _micClip;
         private string _micDevice;
 
+        private static readonly Color ReadyGreen = new Color(0.13f, 0.77f, 0.37f, 1f);
+        private static readonly Color WarnAmber = new Color(0.96f, 0.62f, 0.04f, 1f);
+        private static readonly Color ErrorRed = new Color(0.94f, 0.27f, 0.27f, 1f);
+        private static readonly Color AccentCyan = new Color(0.22f, 0.74f, 0.97f, 1f);
+
         private void Awake()
         {
             _pushToTalkAction = new InputAction("PushToTalk", InputActionType.Button);
@@ -50,6 +60,17 @@ namespace VoiceSceneBuilder.XR
             _pushToTalkAction.AddBinding("<Keyboard>/space");
             _pushToTalkAction.started += _ => BeginListening();
             _pushToTalkAction.canceled += _ => EndListening();
+        }
+
+        private void Start()
+        {
+            // Hide 3D VR wrist HUD when testing on Desktop so it doesn't float in front of the scene.
+            if (wristHud != null && !XRSettings.isDeviceActive)
+            {
+                wristHud.gameObject.SetActive(false);
+            }
+
+            RefreshBackendStatus();
         }
 
         private void OnEnable()
@@ -69,6 +90,15 @@ namespace VoiceSceneBuilder.XR
 
         private void Update()
         {
+            if (selectedTargetText != null && spatialPointer != null)
+            {
+                string id = spatialPointer.SelectedObjectId;
+                Vector3 pt = spatialPointer.CurrentHitPoint;
+                selectedTargetText.text = string.IsNullOrEmpty(id)
+                    ? $"Aim: ({pt.x:F1}, {pt.y:F1}, {pt.z:F1})  |  Target: Floor"
+                    : $"Aim: ({pt.x:F1}, {pt.y:F1}, {pt.z:F1})  |  Target: <color=#4ADE80>{id}</color>";
+            }
+
 #if UNITY_EDITOR
             if (promptInputField != null && promptInputField.isFocused) return;
 
@@ -81,21 +111,48 @@ namespace VoiceSceneBuilder.XR
             }
             else if (kb.digit1Key.wasPressedThisFrame)
             {
-                SubmitTranscript("spawn a wooden table here");
+                QuickSpawn("table_wood");
             }
             else if (kb.digit2Key.wasPressedThisFrame)
             {
-                SubmitTranscript("spawn a floor lamp here");
+                QuickSpawn("lamp_floor");
             }
             else if (kb.digit3Key.wasPressedThisFrame)
             {
-                SubmitTranscript("scale this object to 1.5 and make it red");
+                QuickSpawn("chair_modern");
             }
             else if (kb.digit4Key.wasPressedThisFrame)
             {
-                SubmitTranscript("undo the last action");
+                UndoLast();
             }
 #endif
+        }
+
+        public void RefreshBackendStatus()
+        {
+            if (backendClient == null) return;
+
+            if (backendStatusText != null) backendStatusText.text = "Backend: Checking...";
+            if (backendStatusDot != null) backendStatusDot.color = WarnAmber;
+
+            backendClient.CheckHealth((reachable, geminiConfigured, model) =>
+            {
+                if (!reachable)
+                {
+                    if (backendStatusText != null) backendStatusText.text = "Backend: Offline (start uvicorn on :8000)";
+                    if (backendStatusDot != null) backendStatusDot.color = ErrorRed;
+                }
+                else if (!geminiConfigured)
+                {
+                    if (backendStatusText != null) backendStatusText.text = "Backend: Online — add GEMINI_API_KEY in backend/.env";
+                    if (backendStatusDot != null) backendStatusDot.color = WarnAmber;
+                }
+                else
+                {
+                    if (backendStatusText != null) backendStatusText.text = $"Backend: Ready ({model})";
+                    if (backendStatusDot != null) backendStatusDot.color = ReadyGreen;
+                }
+            });
         }
 
         public void SubmitFromInputField()
@@ -107,13 +164,37 @@ namespace VoiceSceneBuilder.XR
             SubmitTranscript(text);
         }
 
+        public void QuickSpawn(string assetId)
+        {
+            if (executor == null) return;
+            Vector3 hitPoint = spatialPointer != null ? spatialPointer.CurrentHitPoint : new Vector3(0f, 0f, 1.5f);
+            string id = executor.SpawnObject(assetId, hitPoint);
+            if (!string.IsNullOrEmpty(id))
+            {
+                SetStatus($"Spawned {id} (offline quick test)", ReadyGreen);
+            }
+        }
+
+        public void UndoLast()
+        {
+            if (executor != null && executor.UndoLastAction())
+            {
+                SetStatus("Undid last action", AccentCyan);
+            }
+            else
+            {
+                SetStatus("Nothing to undo", WarnAmber);
+            }
+        }
+
         public void BeginListening()
         {
             if (_isListening) return;
             if (promptInputField != null && promptInputField.isFocused) return;
 
             _isListening = true;
-            SetHudListening();
+            wristHud?.SetListening();
+            SetStatus("Listening... speak now, then release Space", AccentCyan);
             onStartListening?.Invoke();
 
             if (usePcMicrophone && onStartListening.GetPersistentEventCount() == 0 && Microphone.devices.Length > 0)
@@ -134,7 +215,7 @@ namespace VoiceSceneBuilder.XR
                 int sampleCount = Microphone.GetPosition(_micDevice);
                 Microphone.End(_micDevice);
 
-                if (sampleCount > sampleRate / 5) // at least 0.2s of audio
+                if (sampleCount > sampleRate / 5)
                 {
                     byte[] wavBytes = EncodeClipToWav(_micClip, sampleCount);
                     Destroy(_micClip);
@@ -145,10 +226,11 @@ namespace VoiceSceneBuilder.XR
 
                 Destroy(_micClip);
                 _micClip = null;
+                SetStatus("Hold Space a bit longer while speaking (or type below).", WarnAmber);
+                return;
             }
 
 #if UNITY_EDITOR
-            // Fallback when no mic is available or tap was too short
             if (onStartListening.GetPersistentEventCount() == 0 && !string.IsNullOrWhiteSpace(editorTestTranscript))
             {
                 SubmitTranscript(editorTestTranscript);
@@ -160,7 +242,7 @@ namespace VoiceSceneBuilder.XR
         {
             if (backendClient == null || dispatcher == null)
             {
-                SetHudError("Missing BackendClient or CommandDispatcher.");
+                SetStatus("Missing BackendClient or CommandDispatcher.", ErrorRed);
                 return;
             }
 
@@ -170,7 +252,8 @@ namespace VoiceSceneBuilder.XR
                 ? executor.Registry.GetAvailableAssetIds()
                 : new List<string>();
 
-            SetHudThinking("Processing voice audio...");
+            wristHud?.SetThinking("Processing voice audio...");
+            SetStatus("Transcribing & generating 3D commands...", WarnAmber);
 
             backendClient.ParseAudioCommand(
                 wavBytes,
@@ -181,16 +264,21 @@ namespace VoiceSceneBuilder.XR
                 {
                     if (string.IsNullOrWhiteSpace(transcript))
                     {
-                        SetHudError("Could not hear speech.");
+                        wristHud?.SetError("Could not hear speech.");
+                        SetStatus("Could not hear speech — try speaking closer to mic.", WarnAmber);
                         return;
                     }
                     dispatcher.DispatchJson(commandsJson, hitPoint, selectedId);
-                    SetHudDone(transcript);
+                    wristHud?.SetDone(transcript);
+                    SetStatus($"Done: \"{transcript}\"", ReadyGreen);
+                    RefreshBackendStatus();
                 },
                 error =>
                 {
                     Debug.LogWarning($"[VoiceTrigger] Audio request failed: {error}");
-                    SetHudError(error);
+                    wristHud?.SetError(error);
+                    SetStatus($"Backend error: {error}", ErrorRed);
+                    RefreshBackendStatus();
                 });
         }
 
@@ -202,13 +290,13 @@ namespace VoiceSceneBuilder.XR
             if (string.IsNullOrWhiteSpace(transcript))
             {
                 wristHud?.SetIdle();
-                if (desktopStatusText != null) desktopStatusText.text = "Ready";
+                SetStatus("Ready — Hold [Space] to speak or type a command below.", Color.white);
                 return;
             }
 
             if (backendClient == null || dispatcher == null)
             {
-                SetHudError("Missing BackendClient or CommandDispatcher.");
+                SetStatus("Missing BackendClient or CommandDispatcher.", ErrorRed);
                 return;
             }
 
@@ -218,7 +306,8 @@ namespace VoiceSceneBuilder.XR
                 ? executor.Registry.GetAvailableAssetIds()
                 : new List<string>();
 
-            SetHudThinking(transcript);
+            wristHud?.SetThinking(transcript);
+            SetStatus($"Thinking: \"{transcript}\"", WarnAmber);
 
             backendClient.ParseCommand(
                 transcript,
@@ -228,37 +317,26 @@ namespace VoiceSceneBuilder.XR
                 jsonResponse =>
                 {
                     dispatcher.DispatchJson(jsonResponse, hitPoint, selectedId);
-                    SetHudDone(transcript);
+                    wristHud?.SetDone(transcript);
+                    SetStatus($"Done: \"{transcript}\"", ReadyGreen);
+                    RefreshBackendStatus();
                 },
                 error =>
                 {
                     Debug.LogWarning($"[VoiceTrigger] Backend request failed: {error}");
-                    SetHudError(error);
+                    wristHud?.SetError(error);
+                    SetStatus($"Backend error: {error}", ErrorRed);
+                    RefreshBackendStatus();
                 });
         }
 
-        private void SetHudListening()
+        private void SetStatus(string text, Color color)
         {
-            wristHud?.SetListening();
-            if (desktopStatusText != null) desktopStatusText.text = "Listening... (release Space to send)";
-        }
-
-        private void SetHudThinking(string transcript)
-        {
-            wristHud?.SetThinking(transcript);
-            if (desktopStatusText != null) desktopStatusText.text = $"Thinking: \"{transcript}\"";
-        }
-
-        private void SetHudDone(string transcript)
-        {
-            wristHud?.SetDone(transcript);
-            if (desktopStatusText != null) desktopStatusText.text = $"Done: \"{transcript}\"";
-        }
-
-        private void SetHudError(string message)
-        {
-            wristHud?.SetError(message);
-            if (desktopStatusText != null) desktopStatusText.text = $"Error: {message}";
+            if (desktopStatusText != null)
+            {
+                desktopStatusText.text = text;
+                desktopStatusText.color = color;
+            }
         }
 
         private static byte[] EncodeClipToWav(AudioClip clip, int sampleCount)

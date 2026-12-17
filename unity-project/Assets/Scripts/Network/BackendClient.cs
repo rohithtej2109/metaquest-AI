@@ -13,7 +13,39 @@ namespace VoiceSceneBuilder.Network
     {
         [SerializeField] private string endpointUrl = "http://127.0.0.1:8000/parse-command";
         [SerializeField] private string audioEndpointUrl = "http://127.0.0.1:8000/parse-audio";
+        [SerializeField] private string healthEndpointUrl = "http://127.0.0.1:8000/health";
         [SerializeField] private int timeoutSeconds = 25;
+
+        public void CheckHealth(Action<bool, bool, string> onResult)
+        {
+            StartCoroutine(CheckHealthCoroutine(onResult));
+        }
+
+        private IEnumerator CheckHealthCoroutine(Action<bool, bool, string> onResult)
+        {
+            using var req = UnityWebRequest.Get(healthEndpointUrl);
+            req.timeout = 3;
+            yield return req.SendWebRequest();
+
+            if (req.result == UnityWebRequest.Result.Success)
+            {
+                try
+                {
+                    var obj = JObject.Parse(req.downloadHandler.text);
+                    bool geminiConfigured = obj["gemini_configured"]?.Value<bool>() ?? false;
+                    string model = obj["model"]?.ToString() ?? string.Empty;
+                    onResult?.Invoke(true, geminiConfigured, model);
+                }
+                catch
+                {
+                    onResult?.Invoke(true, false, string.Empty);
+                }
+            }
+            else
+            {
+                onResult?.Invoke(false, false, string.Empty);
+            }
+        }
 
         [Serializable]
         private class ParseCommandPayload

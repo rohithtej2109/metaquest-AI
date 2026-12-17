@@ -30,6 +30,7 @@ _client: Optional[genai.Client] = None
 
 def get_client() -> genai.Client:
     global _client
+    load_dotenv(override=True)
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key or api_key == "your_key_here":
         raise HTTPException(
@@ -43,6 +44,7 @@ def get_client() -> genai.Client:
 
 @app.get("/health")
 def health() -> dict[str, object]:
+    load_dotenv(override=True)
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     return {
         "status": "ok",
