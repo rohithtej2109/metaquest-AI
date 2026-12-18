@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 
 namespace VoiceSceneBuilder.XR
@@ -34,6 +35,10 @@ namespace VoiceSceneBuilder.XR
         {
 #if UNITY_EDITOR
             UpdateEditorCameraFly();
+            if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
+            {
+                return;
+            }
 #endif
             Ray ray = GetPointerRay();
             Vector3 endPoint = ray.origin + ray.direction * defaultFallbackDistance;

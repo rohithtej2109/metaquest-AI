@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from typing import Optional
@@ -6,7 +7,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from google import genai
 
-from local_fallback import parse_command_local, transcribe_wav_windows
+from local_fallback import parse_command_local, transcribe_audio_fallback
 from schemas import (
     ParseAudioRequest,
     ParseAudioResponse,
@@ -17,11 +18,11 @@ from schemas import (
 
 load_dotenv(override=True)
 
-SYSTEM_INSTRUCTION = """You translate spoken XR scene-building commands into Unity scene tool calls.
+SYSTEM_INSTRUCTION = """You translate spoken 3D scene-building commands into Unity scene tool calls.
 Rules:
-1. NEVER invent raw 3D coordinates. Always use the exact supplied `hit_point` [x, y, z] for `spawn_object` or `move_object`.
-2. NEVER invent object IDs. For edits (`move_object`, `rotate_object`, `scale_object`, `set_material_color`, `delete_object`), use the exact supplied `selected_object_id`, OR `"last_spawned"` if modifying an object spawned earlier in the same command.
-3. For `spawn_object`, choose `asset_id` ONLY from `available_assets`.
+1. NEVER invent raw 3D coordinates. Use the supplied `hit_point` [x, y, z] for spawning/moving (offset neighboring items only when spawning multiple objects in one scenario).
+2. For ANY object not explicitly in `available_assets`, ALWAYS use `spawn_procedural_object` and synthesize a clean, recognizable multi-part 3D model (4-14 parts using cube, sphere, cylinder, capsule, cone) with realistic proportions, local_pos (relative to base y=0), local_rot, local_scale, and colors.
+3. For edits (`move_object`, `rotate_object`, `scale_object`, `set_material_color`, `delete_object`), use the exact supplied `selected_object_id` or `"last_spawned"`.
 4. Emit one or more tool calls in execution order. Do not reply with plain text."""
 
 app = FastAPI(title="Voice 3D Scene Builder Backend")
@@ -106,10 +107,8 @@ def parse_command(req: ParseCommandRequest) -> list[ToolCall]:
 def parse_audio(req: ParseAudioRequest) -> ParseAudioResponse:
     client = get_client()
     if client is None:
-        import base64
-
         wav_bytes = base64.b64decode(req.audio_base64)
-        transcript = transcribe_wav_windows(wav_bytes)
+        transcript = transcribe_audio_fallback(wav_bytes)
         if not transcript:
             return ParseAudioResponse(transcript="", commands=[])
         commands = parse_command_local(

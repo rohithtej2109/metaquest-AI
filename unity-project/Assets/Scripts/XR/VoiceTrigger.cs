@@ -27,11 +27,13 @@ namespace VoiceSceneBuilder.XR
         [SerializeField] private TMP_Text backendStatusText;
         [SerializeField] private Image backendStatusDot;
         [SerializeField] private TMP_Text selectedTargetText;
+        [SerializeField] private TMP_Text micLabelText;
+        [SerializeField] private Image micLevelFill;
 
         [Header("PC Microphone (Editor / Desktop Testing)")]
         [SerializeField] private bool usePcMicrophone = true;
-        [SerializeField] private int sampleRate = 16000;
-        [SerializeField] private int maxRecordSeconds = 15;
+        [SerializeField] private int preferredSampleRate = 44100;
+        [SerializeField] private int maxRecordSeconds = 20;
 
         [Header("XR Voice SDK Hooks (Optional)")]
         [Tooltip("Bind to Meta Voice SDK Activate() when com.meta.xr.sdk.voice is installed.")]
@@ -40,12 +42,15 @@ namespace VoiceSceneBuilder.XR
         [SerializeField] private UnityEvent onStopListening;
 
         [Header("Editor Keyboard Testing")]
-        [SerializeField] private string editorTestTranscript = "spawn a modern chair here and color it blue";
+        [SerializeField] private string editorTestTranscript = "spawn a red car and a pine tree";
 
         private InputAction _pushToTalkAction;
         private bool _isListening;
         private AudioClip _micClip;
-        private string _micDevice;
+        private string _activeMicDevice;
+        private int _micDeviceIndex = -1; // -1 = OS Default (null)
+        private int _captureSampleRate = 44100;
+        private float[] _meterWindow = new float[256];
 
         private static readonly Color ReadyGreen = new Color(0.13f, 0.77f, 0.37f, 1f);
         private static readonly Color WarnAmber = new Color(0.96f, 0.62f, 0.04f, 1f);
@@ -64,12 +69,13 @@ namespace VoiceSceneBuilder.XR
 
         private void Start()
         {
-            // Hide 3D VR wrist HUD when testing on Desktop so it doesn't float in front of the scene.
             if (wristHud != null && !XRSettings.isDeviceActive)
             {
                 wristHud.gameObject.SetActive(false);
             }
 
+            UpdateMicLabel();
+            UpdateMicMeter(0f);
             RefreshBackendStatus();
         }
 
@@ -90,6 +96,11 @@ namespace VoiceSceneBuilder.XR
 
         private void Update()
         {
+            if (_isListening && _micClip != null)
+            {
+                UpdateMicMeter(SampleCurrentMicRms());
+            }
+
             if (selectedTargetText != null && spatialPointer != null)
             {
                 string id = spatialPointer.SelectedObjectId;
@@ -111,21 +122,36 @@ namespace VoiceSceneBuilder.XR
             }
             else if (kb.digit1Key.wasPressedThisFrame)
             {
-                QuickSpawn("table_wood");
+                SubmitTranscript("spawn a red sports car");
             }
             else if (kb.digit2Key.wasPressedThisFrame)
             {
-                QuickSpawn("lamp_floor");
+                SubmitTranscript("spawn a pine tree");
             }
             else if (kb.digit3Key.wasPressedThisFrame)
             {
-                QuickSpawn("chair_modern");
+                SubmitTranscript("spawn a blue sofa");
             }
             else if (kb.digit4Key.wasPressedThisFrame)
             {
                 UndoLast();
             }
 #endif
+        }
+
+        public void CycleMicrophone()
+        {
+            string[] devices = Microphone.devices;
+            if (devices == null || devices.Length == 0)
+            {
+                _micDeviceIndex = -1;
+            }
+            else
+            {
+                _micDeviceIndex++;
+                if (_micDeviceIndex >= devices.Length) _micDeviceIndex = -1;
+            }
+            UpdateMicLabel();
         }
 
         public void RefreshBackendStatus()
@@ -144,12 +170,12 @@ namespace VoiceSceneBuilder.XR
                 }
                 else if (!geminiConfigured)
                 {
-                    if (backendStatusText != null) backendStatusText.text = "Backend: Ready (Local Mode — add GEMINI_API_KEY for AI)";
+                    if (backendStatusText != null) backendStatusText.text = "Backend: Ready (Local Speech + Spontaneous 3D)";
                     if (backendStatusDot != null) backendStatusDot.color = AccentCyan;
                 }
                 else
                 {
-                    if (backendStatusText != null) backendStatusText.text = $"Backend: Ready ({model})";
+                    if (backendStatusText != null) backendStatusText.text = $"Backend: Ready (Gemini: {model})";
                     if (backendStatusDot != null) backendStatusDot.color = ReadyGreen;
                 }
             });
@@ -164,15 +190,9 @@ namespace VoiceSceneBuilder.XR
             SubmitTranscript(text);
         }
 
-        public void QuickSpawn(string assetId)
+        public void QuickSpawn(string promptOrAsset)
         {
-            if (executor == null) return;
-            Vector3 hitPoint = spatialPointer != null ? spatialPointer.CurrentHitPoint : new Vector3(0f, 0f, 1.5f);
-            string id = executor.SpawnObject(assetId, hitPoint);
-            if (!string.IsNullOrEmpty(id))
-            {
-                SetStatus($"Spawned {id} (offline quick test)", ReadyGreen);
-            }
+            SubmitTranscript(promptOrAsset);
         }
 
         public void UndoLast()
@@ -194,13 +214,22 @@ namespace VoiceSceneBuilder.XR
 
             _isListening = true;
             wristHud?.SetListening();
-            SetStatus("Listening... speak now, then release Space", AccentCyan);
             onStartListening?.Invoke();
 
             if (usePcMicrophone && onStartListening.GetPersistentEventCount() == 0 && Microphone.devices.Length > 0)
             {
-                _micDevice = Microphone.devices[0];
-                _micClip = Microphone.Start(_micDevice, false, maxRecordSeconds, sampleRate);
+                _activeMicDevice = GetSelectedMicDeviceName();
+                Microphone.GetDeviceCaps(_activeMicDevice, out int minFreq, out int maxFreq);
+                _captureSampleRate = maxFreq > 0
+                    ? Mathf.Clamp(preferredSampleRate, minFreq, maxFreq)
+                    : preferredSampleRate;
+
+                _micClip = Microphone.Start(_activeMicDevice, false, maxRecordSeconds, _captureSampleRate);
+                SetStatus($"Listening on {GetSelectedMicDisplayName()}... release when done", AccentCyan);
+            }
+            else
+            {
+                SetStatus("Listening...", AccentCyan);
             }
         }
 
@@ -208,25 +237,33 @@ namespace VoiceSceneBuilder.XR
         {
             if (!_isListening) return;
             _isListening = false;
+            UpdateMicMeter(0f);
             onStopListening?.Invoke();
 
             if (_micClip != null)
             {
-                int sampleCount = Microphone.GetPosition(_micDevice);
-                Microphone.End(_micDevice);
+                int sampleCount = Microphone.GetPosition(_activeMicDevice);
+                Microphone.End(_activeMicDevice);
 
-                if (sampleCount > sampleRate / 5)
+                if (sampleCount <= _captureSampleRate / 4)
                 {
-                    byte[] wavBytes = EncodeClipToWav(_micClip, sampleCount);
                     Destroy(_micClip);
                     _micClip = null;
-                    SubmitAudio(wavBytes);
+                    SetStatus("Hold Space longer while speaking (at least 0.5s), or type below.", WarnAmber);
                     return;
                 }
 
+                byte[] wavBytes = EncodeClipToWav(_micClip, sampleCount, out float peakAmplitude);
                 Destroy(_micClip);
                 _micClip = null;
-                SetStatus("Hold Space a bit longer while speaking (or type below).", WarnAmber);
+
+                if (peakAmplitude < 0.004f)
+                {
+                    SetStatus($"Mic '{GetSelectedMicDisplayName()}' heard silence — click Mic to switch device.", WarnAmber);
+                    return;
+                }
+
+                SubmitAudio(wavBytes);
                 return;
             }
 
@@ -252,8 +289,8 @@ namespace VoiceSceneBuilder.XR
                 ? executor.Registry.GetAvailableAssetIds()
                 : new List<string>();
 
-            wristHud?.SetThinking("Processing voice audio...");
-            SetStatus("Transcribing & generating 3D commands...", WarnAmber);
+            wristHud?.SetThinking("Transcribing voice...");
+            SetStatus("Transcribing voice & building 3D model...", WarnAmber);
 
             backendClient.ParseAudioCommand(
                 wavBytes,
@@ -264,13 +301,13 @@ namespace VoiceSceneBuilder.XR
                 {
                     if (string.IsNullOrWhiteSpace(transcript))
                     {
-                        wristHud?.SetError("Could not hear speech.");
-                        SetStatus("Could not hear speech — try speaking closer to mic.", WarnAmber);
+                        wristHud?.SetError("Could not understand speech.");
+                        SetStatus("Could not recognize speech — speak clearly or switch Mic.", WarnAmber);
                         return;
                     }
-                    dispatcher.DispatchJson(commandsJson, hitPoint, selectedId);
+                    var outcomes = dispatcher.DispatchJson(commandsJson, hitPoint, selectedId);
                     wristHud?.SetDone(transcript);
-                    SetStatus($"Done: \"{transcript}\"", ReadyGreen);
+                    SetStatus(outcomes.Count > 0 ? $"Heard: \"{transcript}\" -> {outcomes.Count} action(s)" : $"Heard \"{transcript}\" (no 3D action matched)", outcomes.Count > 0 ? ReadyGreen : WarnAmber);
                     RefreshBackendStatus();
                 },
                 error =>
@@ -290,7 +327,7 @@ namespace VoiceSceneBuilder.XR
             if (string.IsNullOrWhiteSpace(transcript))
             {
                 wristHud?.SetIdle();
-                SetStatus("Ready — Hold [Space] to speak or type a command below.", Color.white);
+                SetStatus("Ready — Hold [Space] to speak or type any 3D object/scenario below.", Color.white);
                 return;
             }
 
@@ -307,7 +344,7 @@ namespace VoiceSceneBuilder.XR
                 : new List<string>();
 
             wristHud?.SetThinking(transcript);
-            SetStatus($"Thinking: \"{transcript}\"", WarnAmber);
+            SetStatus($"Building: \"{transcript}\"...", WarnAmber);
 
             backendClient.ParseCommand(
                 transcript,
@@ -316,9 +353,9 @@ namespace VoiceSceneBuilder.XR
                 assets,
                 jsonResponse =>
                 {
-                    dispatcher.DispatchJson(jsonResponse, hitPoint, selectedId);
+                    var outcomes = dispatcher.DispatchJson(jsonResponse, hitPoint, selectedId);
                     wristHud?.SetDone(transcript);
-                    SetStatus($"Done: \"{transcript}\"", ReadyGreen);
+                    SetStatus(outcomes.Count > 0 ? $"Done: \"{transcript}\"" : $"No matching action for \"{transcript}\"", outcomes.Count > 0 ? ReadyGreen : WarnAmber);
                     RefreshBackendStatus();
                 },
                 error =>
@@ -330,6 +367,57 @@ namespace VoiceSceneBuilder.XR
                 });
         }
 
+        private string GetSelectedMicDeviceName()
+        {
+            string[] devices = Microphone.devices;
+            if (devices == null || _micDeviceIndex < 0 || _micDeviceIndex >= devices.Length)
+            {
+                return null; // OS Default recording device
+            }
+            return devices[_micDeviceIndex];
+        }
+
+        private string GetSelectedMicDisplayName()
+        {
+            string[] devices = Microphone.devices;
+            if (devices == null || devices.Length == 0) return "None";
+            if (_micDeviceIndex < 0 || _micDeviceIndex >= devices.Length)
+            {
+                return $"Default ({devices[0]})";
+            }
+            return devices[_micDeviceIndex];
+        }
+
+        private void UpdateMicLabel()
+        {
+            if (micLabelText == null) return;
+            string name = GetSelectedMicDisplayName();
+            if (name.Length > 26) name = name.Substring(0, 23) + "...";
+            micLabelText.text = $"Mic: {name}";
+        }
+
+        private float SampleCurrentMicRms()
+        {
+            int pos = Microphone.GetPosition(_activeMicDevice);
+            int offset = pos - _meterWindow.Length;
+            if (offset < 0) return 0f;
+            _micClip.GetData(_meterWindow, offset);
+            float sum = 0f;
+            for (int i = 0; i < _meterWindow.Length; i++)
+            {
+                sum += _meterWindow[i] * _meterWindow[i];
+            }
+            return Mathf.Clamp01(Mathf.Sqrt(sum / _meterWindow.Length) * 6f);
+        }
+
+        private void UpdateMicMeter(float level01)
+        {
+            if (micLevelFill != null)
+            {
+                micLevelFill.rectTransform.localScale = new Vector3(Mathf.Clamp01(level01), 1f, 1f);
+            }
+        }
+
         private void SetStatus(string text, Color color)
         {
             if (desktopStatusText != null)
@@ -339,34 +427,55 @@ namespace VoiceSceneBuilder.XR
             }
         }
 
-        private static byte[] EncodeClipToWav(AudioClip clip, int sampleCount)
+        private static byte[] EncodeClipToWav(AudioClip clip, int sampleCount, out float peakAmplitude)
         {
             int channels = clip.channels;
-            int totalSamples = Mathf.Min(sampleCount * channels, clip.samples * channels);
-            float[] floatData = new float[totalSamples];
-            clip.GetData(floatData, 0);
+            int frames = Mathf.Min(sampleCount, clip.samples);
+            float[] interleaved = new float[frames * channels];
+            clip.GetData(interleaved, 0);
 
-            using var stream = new MemoryStream(44 + totalSamples * 2);
+            // Downmix to mono 16kHz if captured at 44.1kHz/48kHz for fast, crisp speech recognition
+            int targetRate = clip.frequency > 24000 ? 16000 : clip.frequency;
+            float step = (float)clip.frequency / targetRate;
+            int outSamples = Mathf.Max(1, Mathf.FloorToInt(frames / step));
+
+            peakAmplitude = 0f;
+            float[] mono = new float[outSamples];
+            for (int i = 0; i < outSamples; i++)
+            {
+                int srcFrame = Mathf.Min(frames - 1, Mathf.FloorToInt(i * step));
+                float sum = 0f;
+                for (int c = 0; c < channels; c++)
+                {
+                    sum += interleaved[srcFrame * channels + c];
+                }
+                float val = sum / channels;
+                float abs = Mathf.Abs(val);
+                if (abs > peakAmplitude) peakAmplitude = abs;
+                mono[i] = val;
+            }
+
+            using var stream = new MemoryStream(44 + outSamples * 2);
             using var writer = new BinaryWriter(stream);
 
-            int byteRate = clip.frequency * channels * 2;
+            int byteRate = targetRate * 2;
             writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
-            writer.Write(36 + totalSamples * 2);
+            writer.Write(36 + outSamples * 2);
             writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVE"));
             writer.Write(System.Text.Encoding.ASCII.GetBytes("fmt "));
             writer.Write(16);
             writer.Write((short)1);
-            writer.Write((short)channels);
-            writer.Write(clip.frequency);
+            writer.Write((short)1);
+            writer.Write(targetRate);
             writer.Write(byteRate);
-            writer.Write((short)(channels * 2));
+            writer.Write((short)2);
             writer.Write((short)16);
             writer.Write(System.Text.Encoding.ASCII.GetBytes("data"));
-            writer.Write(totalSamples * 2);
+            writer.Write(outSamples * 2);
 
-            for (int i = 0; i < totalSamples; i++)
+            for (int i = 0; i < outSamples; i++)
             {
-                short pcm = (short)Mathf.Clamp(floatData[i] * short.MaxValue, short.MinValue, short.MaxValue);
+                short pcm = (short)Mathf.Clamp(mono[i] * short.MaxValue, short.MinValue, short.MaxValue);
                 writer.Write(pcm);
             }
 

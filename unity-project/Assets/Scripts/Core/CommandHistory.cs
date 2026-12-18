@@ -13,11 +13,21 @@ namespace VoiceSceneBuilder.Core
             Delete
         }
 
+        public struct ProceduralPartData
+        {
+            public string shape;
+            public Vector3 localPosition;
+            public Vector3 localRotation;
+            public Vector3 localScale;
+            public string color;
+        }
+
         public struct UndoRecord
         {
             public ActionType type;
             public string objectId;
             public string assetId;
+            public List<ProceduralPartData> proceduralParts;
             public Vector3 position;
             public Quaternion rotation;
             public Vector3 scale;

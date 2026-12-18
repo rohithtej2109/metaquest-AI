@@ -15,21 +15,30 @@ namespace VoiceSceneBuilder.Core
 
         private readonly Dictionary<string, GameObject> _objectsById = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _assetIdsByObjectId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<CommandHistory.ProceduralPartData>> _proceduralByObjectId =
+            new Dictionary<string, List<CommandHistory.ProceduralPartData>>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> _spawnCounters = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        private static Mesh _cachedConeMesh;
+        private static Shader _cachedUrpLit;
 
         private static readonly Dictionary<string, Color> NamedColors = new Dictionary<string, Color>(StringComparer.OrdinalIgnoreCase)
         {
             { "red", Color.red },
-            { "green", Color.green },
-            { "blue", Color.blue },
-            { "yellow", Color.yellow },
+            { "green", new Color(0.13f, 0.72f, 0.31f, 1f) },
+            { "blue", new Color(0.18f, 0.48f, 0.95f, 1f) },
+            { "yellow", new Color(0.98f, 0.8f, 0.12f, 1f) },
             { "white", Color.white },
-            { "black", Color.black },
+            { "black", new Color(0.1f, 0.1f, 0.12f, 1f) },
             { "gray", Color.gray },
             { "grey", Color.gray },
+            { "silver", new Color(0.75f, 0.78f, 0.82f, 1f) },
             { "cyan", Color.cyan },
+            { "teal", new Color(0.08f, 0.72f, 0.65f, 1f) },
+            { "lime", new Color(0.52f, 0.85f, 0.18f, 1f) },
+            { "navy", new Color(0.1f, 0.2f, 0.45f, 1f) },
             { "magenta", Color.magenta },
-            { "orange", new Color(1f, 0.5f, 0.1f, 1f) },
+            { "orange", new Color(0.98f, 0.45f, 0.1f, 1f) },
             { "purple", new Color(0.55f, 0.2f, 0.85f, 1f) },
             { "pink", new Color(1f, 0.45f, 0.7f, 1f) },
             { "brown", new Color(0.45f, 0.28f, 0.14f, 1f) },
@@ -62,6 +71,11 @@ namespace VoiceSceneBuilder.Core
         public string SpawnObject(string assetId, Vector3 hitPoint)
         {
             return SpawnInternal(assetId, hitPoint, null, recordHistory: true);
+        }
+
+        public string SpawnProceduralObject(string objectName, List<CommandHistory.ProceduralPartData> parts, Vector3 hitPoint)
+        {
+            return SpawnProceduralInternal(objectName, parts, hitPoint, null, recordHistory: true);
         }
 
         public bool MoveObject(string objectId, Vector3 targetPoint)
@@ -100,7 +114,6 @@ namespace VoiceSceneBuilder.Core
                 Mathf.Max(0.05f, scale.y),
                 Mathf.Max(0.05f, scale.z)
             );
-            // Re-snap to ground after scale change so object doesn't float or sink
             go.transform.position = ComputeGroundSnappedPosition(go, currentPos);
             return true;
         }
@@ -134,6 +147,8 @@ namespace VoiceSceneBuilder.Core
             if (!TryGetObject(objectId, out GameObject go)) return false;
 
             _assetIdsByObjectId.TryGetValue(objectId, out string assetId);
+            _proceduralByObjectId.TryGetValue(objectId, out List<CommandHistory.ProceduralPartData> procParts);
+
             if (commandHistory != null)
             {
                 commandHistory.Push(new CommandHistory.UndoRecord
@@ -141,6 +156,7 @@ namespace VoiceSceneBuilder.Core
                     type = CommandHistory.ActionType.Delete,
                     objectId = objectId,
                     assetId = assetId,
+                    proceduralParts = procParts,
                     position = go.transform.position,
                     rotation = go.transform.rotation,
                     scale = go.transform.localScale,
@@ -150,6 +166,7 @@ namespace VoiceSceneBuilder.Core
 
             _objectsById.Remove(objectId);
             _assetIdsByObjectId.Remove(objectId);
+            _proceduralByObjectId.Remove(objectId);
             Destroy(go);
             return true;
         }
@@ -168,6 +185,7 @@ namespace VoiceSceneBuilder.Core
                     {
                         _objectsById.Remove(record.objectId);
                         _assetIdsByObjectId.Remove(record.objectId);
+                        _proceduralByObjectId.Remove(record.objectId);
                         Destroy(spawned);
                     }
                     return true;
@@ -188,7 +206,10 @@ namespace VoiceSceneBuilder.Core
                     return true;
 
                 case CommandHistory.ActionType.Delete:
-                    string restoredId = SpawnInternal(record.assetId, record.position, record.objectId, recordHistory: false);
+                    string restoredId = record.proceduralParts != null && record.proceduralParts.Count > 0
+                        ? SpawnProceduralInternal(record.assetId, record.proceduralParts, record.position, record.objectId, recordHistory: false)
+                        : SpawnInternal(record.assetId, record.position, record.objectId, recordHistory: false);
+
                     if (!string.IsNullOrEmpty(restoredId) && TryGetObject(restoredId, out GameObject restored))
                     {
                         restored.transform.SetPositionAndRotation(record.position, record.rotation);
@@ -259,6 +280,149 @@ namespace VoiceSceneBuilder.Core
             }
 
             return objectId;
+        }
+
+        private string SpawnProceduralInternal(
+            string objectName,
+            List<CommandHistory.ProceduralPartData> parts,
+            Vector3 hitPoint,
+            string explicitObjectId,
+            bool recordHistory)
+        {
+            if (parts == null || parts.Count == 0) return null;
+
+            string baseName = string.IsNullOrWhiteSpace(objectName) ? "custom_object" : objectName.Trim();
+            string objectId = string.IsNullOrWhiteSpace(explicitObjectId) ? NextObjectId(baseName) : explicitObjectId;
+
+            var root = new GameObject(objectId);
+            if (spawnedObjectsParent != null) root.transform.SetParent(spawnedObjectsParent, false);
+            root.transform.position = hitPoint;
+
+            Shader urpLit = GetUrpLitShader();
+
+            for (int i = 0; i < parts.Count; i++)
+            {
+                CommandHistory.ProceduralPartData p = parts[i];
+                GameObject partGo = CreatePartPrimitive(p.shape);
+                partGo.name = $"Part_{i}_{p.shape}";
+                partGo.transform.SetParent(root.transform, false);
+                partGo.transform.localPosition = p.localPosition;
+                partGo.transform.localRotation = Quaternion.Euler(p.localRotation);
+                partGo.transform.localScale = new Vector3(
+                    Mathf.Max(0.01f, p.localScale.x),
+                    Mathf.Max(0.01f, p.localScale.y),
+                    Mathf.Max(0.01f, p.localScale.z)
+                );
+
+                Collider col = partGo.GetComponent<Collider>();
+                if (col != null) Destroy(col);
+
+                Renderer rend = partGo.GetComponent<Renderer>();
+                if (rend != null && urpLit != null)
+                {
+                    var mat = new Material(urpLit);
+                    Color c = TryParseColor(p.color, out Color parsed) ? parsed : new Color(0.6f, 0.7f, 0.85f, 1f);
+                    if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", c);
+                    mat.color = c;
+                    rend.material = mat;
+                }
+            }
+
+            EnsureCollider(root);
+            root.transform.position = ComputeGroundSnappedPosition(root, hitPoint);
+
+            _objectsById[objectId] = root;
+            _assetIdsByObjectId[objectId] = baseName;
+            _proceduralByObjectId[objectId] = new List<CommandHistory.ProceduralPartData>(parts);
+
+            if (recordHistory && commandHistory != null)
+            {
+                commandHistory.Push(new CommandHistory.UndoRecord
+                {
+                    type = CommandHistory.ActionType.Spawn,
+                    objectId = objectId,
+                    assetId = baseName,
+                    proceduralParts = _proceduralByObjectId[objectId]
+                });
+            }
+
+            return objectId;
+        }
+
+        private static GameObject CreatePartPrimitive(string shape)
+        {
+            string s = (shape ?? "cube").Trim().ToLowerInvariant();
+            switch (s)
+            {
+                case "sphere":
+                    return GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                case "cylinder":
+                    return GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                case "capsule":
+                    return GameObject.CreatePrimitive(PrimitiveType.Capsule);
+                case "cone":
+                case "pyramid":
+                    var go = new GameObject("Cone");
+                    go.AddComponent<MeshFilter>().sharedMesh = GetOrCreateConeMesh();
+                    go.AddComponent<MeshRenderer>();
+                    return go;
+                default:
+                    return GameObject.CreatePrimitive(PrimitiveType.Cube);
+            }
+        }
+
+        private static Shader GetUrpLitShader()
+        {
+            if (_cachedUrpLit == null)
+            {
+                _cachedUrpLit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            }
+            return _cachedUrpLit;
+        }
+
+        private static Mesh GetOrCreateConeMesh()
+        {
+            if (_cachedConeMesh != null) return _cachedConeMesh;
+
+            const int segments = 20;
+            var mesh = new Mesh { name = "ProceduralCone" };
+            var verts = new List<Vector3>();
+            var tris = new List<int>();
+
+            Vector3 apex = new Vector3(0f, 0.5f, 0f);
+            Vector3 bottomCenter = new Vector3(0f, -0.5f, 0f);
+
+            // Side triangles (each face has own vertices for crisp flat shading)
+            for (int i = 0; i < segments; i++)
+            {
+                float a0 = i * Mathf.PI * 2f / segments;
+                float a1 = (i + 1) * Mathf.PI * 2f / segments;
+                Vector3 v0 = new Vector3(Mathf.Cos(a0) * 0.5f, -0.5f, Mathf.Sin(a0) * 0.5f);
+                Vector3 v1 = new Vector3(Mathf.Cos(a1) * 0.5f, -0.5f, Mathf.Sin(a1) * 0.5f);
+
+                int idx = verts.Count;
+                verts.Add(apex);
+                verts.Add(v1);
+                verts.Add(v0);
+                tris.Add(idx);
+                tris.Add(idx + 1);
+                tris.Add(idx + 2);
+
+                int bIdx = verts.Count;
+                verts.Add(bottomCenter);
+                verts.Add(v0);
+                verts.Add(v1);
+                tris.Add(bIdx);
+                tris.Add(bIdx + 1);
+                tris.Add(bIdx + 2);
+            }
+
+            mesh.SetVertices(verts);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            _cachedConeMesh = mesh;
+            return _cachedConeMesh;
         }
 
         private string NextObjectId(string assetId)

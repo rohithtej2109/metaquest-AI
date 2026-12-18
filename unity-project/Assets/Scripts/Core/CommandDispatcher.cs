@@ -65,6 +65,36 @@ namespace VoiceSceneBuilder.Core
         {
             switch (toolName.ToLowerInvariant())
             {
+                case "spawn_procedural_object":
+                case "spawnproceduralobject":
+                {
+                    string objName = ReadString(args, "object_name", "objectName", "name");
+                    Vector3 pos = ReadVector3(args["position"] ?? args["hit_point"] ?? args["point"], fallbackHitPoint);
+                    var parts = new List<CommandHistory.ProceduralPartData>();
+                    if (args["parts"] is JArray partArr)
+                    {
+                        foreach (JToken pt in partArr)
+                        {
+                            if (pt is not JObject po) continue;
+                            parts.Add(new CommandHistory.ProceduralPartData
+                            {
+                                shape = ReadString(po, "shape"),
+                                localPosition = ReadVector3(po["local_pos"] ?? po["localPos"] ?? po["position"], Vector3.zero),
+                                localRotation = ReadVector3(po["local_rot"] ?? po["localRot"] ?? po["rotation"], Vector3.zero),
+                                localScale = ReadScale(po["local_scale"] ?? po["localScale"] ?? po["scale"], Vector3.one),
+                                color = ReadString(po, "color", "hex_color")
+                            });
+                        }
+                    }
+
+                    string spawnedId = executor.SpawnProceduralObject(objName, parts, pos);
+                    if (!string.IsNullOrEmpty(spawnedId))
+                    {
+                        lastSpawnedId = spawnedId;
+                    }
+                    return spawnedId != null ? $"spawn_procedural_object:{spawnedId}" : $"spawn_procedural_object:failed({objName})";
+                }
+
                 case "spawn_object":
                 case "spawnobject":
                 {

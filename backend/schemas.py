@@ -52,14 +52,78 @@ class ParseAudioResponse(BaseModel):
 SCENE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
+        "name": "spawn_procedural_object",
+        "description": (
+            "Synthesize and spawn ANY spontaneous 3D object or structure at hit_point by composing "
+            "3D primitive parts (cube, sphere, cylinder, capsule, cone) with realistic local positions, "
+            "rotations, scales, and colors. Prefer this whenever the user asks for an object not in "
+            "available_assets or describes a custom/spontaneous 3D model or scenario."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "object_name": {
+                    "type": "string",
+                    "description": "Short snake_case label for the created object (e.g., sports_car, pine_tree, red_sofa, robot).",
+                },
+                "position": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "World position [x, y, z]. Must match the provided hit_point (or offset slightly for multi-object scenarios).",
+                },
+                "parts": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "Composite 3D parts positioned relative to object base (y >= 0).",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "shape": {
+                                "type": "string",
+                                "enum": ["cube", "sphere", "cylinder", "capsule", "cone"],
+                            },
+                            "local_pos": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "minItems": 3,
+                                "maxItems": 3,
+                            },
+                            "local_rot": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "minItems": 3,
+                                "maxItems": 3,
+                            },
+                            "local_scale": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "minItems": 3,
+                                "maxItems": 3,
+                            },
+                            "color": {
+                                "type": "string",
+                                "description": "Hex color like '#E74C3C' or color name.",
+                            },
+                        },
+                        "required": ["shape", "local_pos", "local_scale", "color"],
+                    },
+                },
+            },
+            "required": ["object_name", "position", "parts"],
+        },
+    },
+    {
+        "type": "function",
         "name": "spawn_object",
-        "description": "Spawn a 3D prefab at the user's current pointer hit_point.",
+        "description": "Spawn a prebuilt prefab from available_assets at the pointer hit_point.",
         "parameters": {
             "type": "object",
             "properties": {
                 "asset_id": {
                     "type": "string",
-                    "description": "Exact asset_id from available_assets (e.g., chair_modern, table_wood, lamp_floor).",
+                    "description": "Exact asset_id from available_assets.",
                 },
                 "position": {
                     "type": "array",
@@ -107,11 +171,11 @@ SCENE_TOOLS: list[dict[str, Any]] = [
                 },
                 "yaw_degrees": {
                     "type": "number",
-                    "description": "Rotation angle in degrees around Y axis (e.g., 45, 90, -90).",
+                    "description": "Rotation angle in degrees around Y axis.",
                 },
                 "relative": {
                     "type": "boolean",
-                    "description": "True to rotate relative to current orientation, false for absolute.",
+                    "description": "True for relative rotation, false for absolute.",
                 },
             },
             "required": ["object_id", "yaw_degrees"],
@@ -133,7 +197,7 @@ SCENE_TOOLS: list[dict[str, Any]] = [
                     "items": {"type": "number"},
                     "minItems": 3,
                     "maxItems": 3,
-                    "description": "Scale vector [x, y, z] (e.g., [1.5, 1.5, 1.5]).",
+                    "description": "Scale vector [x, y, z].",
                 },
             },
             "required": ["object_id", "scale"],
@@ -152,7 +216,7 @@ SCENE_TOOLS: list[dict[str, Any]] = [
                 },
                 "color": {
                     "type": "string",
-                    "description": "Hex color like '#2E86DE' or simple color name like 'red', 'blue', 'wood'.",
+                    "description": "Hex color like '#2E86DE' or simple color name.",
                 },
             },
             "required": ["object_id", "color"],
