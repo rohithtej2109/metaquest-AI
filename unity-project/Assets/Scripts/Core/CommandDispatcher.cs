@@ -2,27 +2,34 @@ using System;
 using System.Collections.Generic;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
+using VoiceSceneBuilder.Network;
 
 namespace VoiceSceneBuilder.Core
 {
     public class CommandDispatcher : MonoBehaviour
     {
         [SerializeField] private SceneCommandExecutor executor;
+        [SerializeField] private RuntimeModelLoader modelLoader;
 
         private void Awake()
         {
-            if (executor == null)
-            {
-                executor = GetComponent<SceneCommandExecutor>();
-            }
+            if (executor == null) executor = GetComponent<SceneCommandExecutor>();
+            if (modelLoader == null) modelLoader = GetComponent<RuntimeModelLoader>();
         }
 
-        public void Configure(SceneCommandExecutor commandExecutor)
+        public void Configure(SceneCommandExecutor commandExecutor, RuntimeModelLoader loader = null)
         {
             executor = commandExecutor;
+            if (loader != null) modelLoader = loader;
         }
 
-        public List<string> DispatchJson(string json, Vector3 fallbackHitPoint, string fallbackSelectedId = null)
+        public List<string> DispatchJson(
+            string json,
+            Vector3 fallbackHitPoint,
+            string fallbackSelectedId = null,
+            Action<string, int> onGenerationProgress = null,
+            Action<string> onGenerationDone = null,
+            Action<string> onGenerationError = null)
         {
             var results = new List<string>();
             if (executor == null)
@@ -31,10 +38,7 @@ namespace VoiceSceneBuilder.Core
                 return results;
             }
 
-            if (string.IsNullOrWhiteSpace(json))
-            {
-                return results;
-            }
+            if (string.IsNullOrWhiteSpace(json)) return results;
 
             JToken root = JToken.Parse(json);
             JArray calls = root as JArray ?? root["commands"] as JArray ?? root["tool_calls"] as JArray;
@@ -54,17 +58,50 @@ namespace VoiceSceneBuilder.Core
                 JObject args = call["args"] as JObject ?? call["arguments"] as JObject ?? call;
                 if (string.IsNullOrEmpty(toolName)) continue;
 
-                string outcome = ExecuteSingle(toolName, args, fallbackHitPoint, fallbackSelectedId, ref lastSpawnedId);
+                string outcome = ExecuteSingle(
+                    toolName,
+                    args,
+                    fallbackHitPoint,
+                    fallbackSelectedId,
+                    ref lastSpawnedId,
+                    onGenerationProgress,
+                    onGenerationDone,
+                    onGenerationError);
                 results.Add(outcome);
             }
 
             return results;
         }
 
-        private string ExecuteSingle(string toolName, JObject args, Vector3 fallbackHitPoint, string fallbackSelectedId, ref string lastSpawnedId)
+        private string ExecuteSingle(
+            string toolName,
+            JObject args,
+            Vector3 fallbackHitPoint,
+            string fallbackSelectedId,
+            ref string lastSpawnedId,
+            Action<string, int> onGenerationProgress,
+            Action<string> onGenerationDone,
+            Action<string> onGenerationError)
         {
             switch (toolName.ToLowerInvariant())
             {
+                case "generate_and_spawn_object":
+                case "generateandspawnobject":
+                {
+                    if (modelLoader == null) modelLoader = GetComponent<RuntimeModelLoader>();
+                    if (modelLoader == null)
+                    {
+                        onGenerationError?.Invoke("RuntimeModelLoader is missing on SceneManager.");
+                        return "generate_and_spawn_object:failed(no_loader)";
+                    }
+
+                    string prompt = ReadString(args, "prompt", "object_name", "name");
+                    Vector3 pos = ReadVector3(args["hit_point"] ?? args["position"] ?? args["point"], fallbackHitPoint);
+                    float estSize = ReadFloat(args, "estimated_size_meters", "size", "scale", 1.1f);
+                    modelLoader.GenerateAndSpawn(prompt, pos, estSize, onGenerationProgress, onGenerationDone, onGenerationError);
+                    return $"generate_and_spawn_object:started({prompt})";
+                }
+
                 case "spawn_procedural_object":
                 case "spawnproceduralobject":
                 {
@@ -88,10 +125,7 @@ namespace VoiceSceneBuilder.Core
                     }
 
                     string spawnedId = executor.SpawnProceduralObject(objName, parts, pos);
-                    if (!string.IsNullOrEmpty(spawnedId))
-                    {
-                        lastSpawnedId = spawnedId;
-                    }
+                    if (!string.IsNullOrEmpty(spawnedId)) lastSpawnedId = spawnedId;
                     return spawnedId != null ? $"spawn_procedural_object:{spawnedId}" : $"spawn_procedural_object:failed({objName})";
                 }
 
@@ -101,10 +135,7 @@ namespace VoiceSceneBuilder.Core
                     string assetId = ReadString(args, "asset_id", "assetId");
                     Vector3 pos = ReadVector3(args["position"] ?? args["hit_point"] ?? args["point"], fallbackHitPoint);
                     string spawnedId = executor.SpawnObject(assetId, pos);
-                    if (!string.IsNullOrEmpty(spawnedId))
-                    {
-                        lastSpawnedId = spawnedId;
-                    }
+                    if (!string.IsNullOrEmpty(spawnedId)) lastSpawnedId = spawnedId;
                     return spawnedId != null ? $"spawn_object:{spawnedId}" : $"spawn_object:failed({assetId})";
                 }
 

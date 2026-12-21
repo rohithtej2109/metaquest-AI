@@ -49,75 +49,30 @@ class ParseAudioResponse(BaseModel):
     commands: list[ToolCall] = Field(default_factory=list)
 
 
+class Generate3DRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, description="3D model text prompt")
+    estimated_size_meters: float = Field(default=1.0, gt=0.05, le=20.0)
+
+
+class Generate3DStatus(BaseModel):
+    job_id: str
+    prompt: str
+    status: str
+    progress: int = 0
+    glb_url: Optional[str] = None
+    cache_hit: bool = False
+    provider: Optional[str] = None
+    estimated_size_meters: float = 1.0
+    error: Optional[str] = None
+
+
 SCENE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
-        "name": "spawn_procedural_object",
-        "description": (
-            "Synthesize and spawn ANY spontaneous 3D object or structure at hit_point by composing "
-            "3D primitive parts (cube, sphere, cylinder, capsule, cone) with realistic local positions, "
-            "rotations, scales, and colors. Prefer this whenever the user asks for an object not in "
-            "available_assets or describes a custom/spontaneous 3D model or scenario."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "object_name": {
-                    "type": "string",
-                    "description": "Short snake_case label for the created object (e.g., sports_car, pine_tree, red_sofa, robot).",
-                },
-                "position": {
-                    "type": "array",
-                    "items": {"type": "number"},
-                    "minItems": 3,
-                    "maxItems": 3,
-                    "description": "World position [x, y, z]. Must match the provided hit_point (or offset slightly for multi-object scenarios).",
-                },
-                "parts": {
-                    "type": "array",
-                    "minItems": 1,
-                    "description": "Composite 3D parts positioned relative to object base (y >= 0).",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "shape": {
-                                "type": "string",
-                                "enum": ["cube", "sphere", "cylinder", "capsule", "cone"],
-                            },
-                            "local_pos": {
-                                "type": "array",
-                                "items": {"type": "number"},
-                                "minItems": 3,
-                                "maxItems": 3,
-                            },
-                            "local_rot": {
-                                "type": "array",
-                                "items": {"type": "number"},
-                                "minItems": 3,
-                                "maxItems": 3,
-                            },
-                            "local_scale": {
-                                "type": "array",
-                                "items": {"type": "number"},
-                                "minItems": 3,
-                                "maxItems": 3,
-                            },
-                            "color": {
-                                "type": "string",
-                                "description": "Hex color like '#E74C3C' or color name.",
-                            },
-                        },
-                        "required": ["shape", "local_pos", "local_scale", "color"],
-                    },
-                },
-            },
-            "required": ["object_name", "position", "parts"],
-        },
-    },
-    {
-        "type": "function",
         "name": "spawn_object",
-        "description": "Spawn a prebuilt prefab from available_assets at the pointer hit_point.",
+        "description": (
+            "Instant local prefab spawn. Use ONLY when the requested object matches an item in available_assets."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
@@ -134,6 +89,39 @@ SCENE_TOOLS: list[dict[str, Any]] = [
                 },
             },
             "required": ["asset_id", "position"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "generate_and_spawn_object",
+        "description": (
+            "Cloud Text-to-3D generation. Use whenever the user asks for ANY new or arbitrary 3D object "
+            "not present in available_assets."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "prompt": {
+                    "type": "string",
+                    "description": "Descriptive prompt for the 3D asset (e.g., 'red sports car', 'pine tree', 'medieval treasure chest').",
+                },
+                "hit_point": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "World spawn point [x, y, z]. Must match the provided hit_point (or offset slightly for multi-object scenarios).",
+                },
+                "selected_object_id": {
+                    "type": "string",
+                    "description": "Supplied selected_object_id context if applicable, else empty string.",
+                },
+                "estimated_size_meters": {
+                    "type": "number",
+                    "description": "Target real-world height/longest dimension in meters (e.g., 0.3 for mug, 1.2 for sofa/chair, 2.5 for tree/car).",
+                },
+            },
+            "required": ["prompt", "hit_point", "selected_object_id", "estimated_size_meters"],
         },
     },
     {

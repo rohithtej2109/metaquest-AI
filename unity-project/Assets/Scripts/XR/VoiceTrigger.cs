@@ -17,9 +17,26 @@ namespace VoiceSceneBuilder.XR
         [Header("Scene References")]
         [SerializeField] private SpatialPointer spatialPointer;
         [SerializeField] private WristStatusHUD wristHud;
+        [SerializeField] private SpatialCommandUI spatialUI;
         [SerializeField] private BackendClient backendClient;
         [SerializeField] private SceneCommandExecutor executor;
         [SerializeField] private CommandDispatcher dispatcher;
+
+        public void Configure(
+            SpatialPointer pointer,
+            WristStatusHUD wrist,
+            SpatialCommandUI ui,
+            BackendClient client,
+            SceneCommandExecutor commandExecutor,
+            CommandDispatcher commandDispatcher)
+        {
+            spatialPointer = pointer;
+            wristHud = wrist;
+            spatialUI = ui;
+            backendClient = client;
+            executor = commandExecutor;
+            dispatcher = commandDispatcher;
+        }
 
         [Header("Desktop Test UI (TextMeshPro)")]
         [SerializeField] private TMP_InputField promptInputField;
@@ -77,6 +94,7 @@ namespace VoiceSceneBuilder.XR
             UpdateMicLabel();
             UpdateMicMeter(0f);
             RefreshBackendStatus();
+            spatialUI?.SetStateIdle();
         }
 
         private void OnEnable()
@@ -98,7 +116,9 @@ namespace VoiceSceneBuilder.XR
         {
             if (_isListening && _micClip != null)
             {
-                UpdateMicMeter(SampleCurrentMicRms());
+                float rms = SampleCurrentMicRms();
+                UpdateMicMeter(rms);
+                spatialUI?.SetMicLevel(rms);
             }
 
             if (selectedTargetText != null && spatialPointer != null)
@@ -111,7 +131,7 @@ namespace VoiceSceneBuilder.XR
             }
 
 #if UNITY_EDITOR
-            if (promptInputField != null && promptInputField.isFocused) return;
+            if (IsAnyInputFocused()) return;
 
             var kb = Keyboard.current;
             if (kb == null) return;
@@ -161,8 +181,10 @@ namespace VoiceSceneBuilder.XR
             if (backendStatusText != null) backendStatusText.text = "Backend: Checking...";
             if (backendStatusDot != null) backendStatusDot.color = WarnAmber;
 
-            backendClient.CheckHealth((reachable, geminiConfigured, model) =>
+            backendClient.CheckHealth((reachable, geminiConfigured, model, mock3d, provider3d) =>
             {
+                spatialUI?.SetBackendStatus(reachable, geminiConfigured, model, mock3d, provider3d);
+
                 if (!reachable)
                 {
                     if (backendStatusText != null) backendStatusText.text = "Backend: Offline (start uvicorn on :8000)";
@@ -170,12 +192,14 @@ namespace VoiceSceneBuilder.XR
                 }
                 else if (!geminiConfigured)
                 {
-                    if (backendStatusText != null) backendStatusText.text = "Backend: Ready (Local Speech + Spontaneous 3D)";
+                    string mode3d = mock3d ? "Mock 3D" : provider3d.ToUpperInvariant();
+                    if (backendStatusText != null) backendStatusText.text = $"Backend: Local NLP + {mode3d}";
                     if (backendStatusDot != null) backendStatusDot.color = AccentCyan;
                 }
                 else
                 {
-                    if (backendStatusText != null) backendStatusText.text = $"Backend: Ready (Gemini: {model})";
+                    string mode3d = mock3d ? "Mock 3D" : provider3d.ToUpperInvariant();
+                    if (backendStatusText != null) backendStatusText.text = $"Backend: Gemini ({model}) + {mode3d}";
                     if (backendStatusDot != null) backendStatusDot.color = ReadyGreen;
                 }
             });
@@ -199,10 +223,12 @@ namespace VoiceSceneBuilder.XR
         {
             if (executor != null && executor.UndoLastAction())
             {
+                spatialUI?.SetStateDone("Undid last action.");
                 SetStatus("Undid last action", AccentCyan);
             }
             else
             {
+                spatialUI?.SetStateError("Nothing to undo.");
                 SetStatus("Nothing to undo", WarnAmber);
             }
         }
@@ -210,10 +236,11 @@ namespace VoiceSceneBuilder.XR
         public void BeginListening()
         {
             if (_isListening) return;
-            if (promptInputField != null && promptInputField.isFocused) return;
+            if (IsAnyInputFocused()) return;
 
             _isListening = true;
             wristHud?.SetListening();
+            spatialUI?.SetStateListening();
             onStartListening?.Invoke();
 
             if (usePcMicrophone && onStartListening.GetPersistentEventCount() == 0 && Microphone.devices.Length > 0)
@@ -225,7 +252,9 @@ namespace VoiceSceneBuilder.XR
                     : preferredSampleRate;
 
                 _micClip = Microphone.Start(_activeMicDevice, false, maxRecordSeconds, _captureSampleRate);
-                SetStatus($"Listening on {GetSelectedMicDisplayName()}... release when done", AccentCyan);
+                string listenMsg = $"Listening on {GetSelectedMicDisplayName()}... release when done";
+                spatialUI?.SetStateListening(listenMsg);
+                SetStatus(listenMsg, AccentCyan);
             }
             else
             {
@@ -238,6 +267,7 @@ namespace VoiceSceneBuilder.XR
             if (!_isListening) return;
             _isListening = false;
             UpdateMicMeter(0f);
+            spatialUI?.SetMicLevel(0f);
             onStopListening?.Invoke();
 
             if (_micClip != null)
@@ -249,7 +279,9 @@ namespace VoiceSceneBuilder.XR
                 {
                     Destroy(_micClip);
                     _micClip = null;
-                    SetStatus("Hold Space longer while speaking (at least 0.5s), or type below.", WarnAmber);
+                    const string shortMsg = "Hold Space longer while speaking (at least 0.5s), or type below.";
+                    spatialUI?.SetStateError(shortMsg);
+                    SetStatus(shortMsg, WarnAmber);
                     return;
                 }
 
@@ -259,7 +291,9 @@ namespace VoiceSceneBuilder.XR
 
                 if (peakAmplitude < 0.004f)
                 {
-                    SetStatus($"Mic '{GetSelectedMicDisplayName()}' heard silence — click Mic to switch device.", WarnAmber);
+                    string silenceMsg = $"Mic '{GetSelectedMicDisplayName()}' heard silence — click Mic to switch device.";
+                    spatialUI?.SetStateError(silenceMsg);
+                    SetStatus(silenceMsg, WarnAmber);
                     return;
                 }
 
@@ -290,7 +324,8 @@ namespace VoiceSceneBuilder.XR
                 : new List<string>();
 
             wristHud?.SetThinking("Transcribing voice...");
-            SetStatus("Transcribing voice & building 3D model...", WarnAmber);
+            spatialUI?.SetStateThinking("Transcribing voice...");
+            SetStatus("Transcribing voice & parsing 3D command...", WarnAmber);
 
             backendClient.ParseAudioCommand(
                 wavBytes,
@@ -302,18 +337,18 @@ namespace VoiceSceneBuilder.XR
                     if (string.IsNullOrWhiteSpace(transcript))
                     {
                         wristHud?.SetError("Could not understand speech.");
+                        spatialUI?.SetStateError("Could not recognize speech — speak clearly or switch Mic.");
                         SetStatus("Could not recognize speech — speak clearly or switch Mic.", WarnAmber);
                         return;
                     }
-                    var outcomes = dispatcher.DispatchJson(commandsJson, hitPoint, selectedId);
-                    wristHud?.SetDone(transcript);
-                    SetStatus(outcomes.Count > 0 ? $"Heard: \"{transcript}\" -> {outcomes.Count} action(s)" : $"Heard \"{transcript}\" (no 3D action matched)", outcomes.Count > 0 ? ReadyGreen : WarnAmber);
-                    RefreshBackendStatus();
+
+                    ExecuteDispatchedCommands(transcript, commandsJson, hitPoint, selectedId);
                 },
                 error =>
                 {
                     Debug.LogWarning($"[VoiceTrigger] Audio request failed: {error}");
                     wristHud?.SetError(error);
+                    spatialUI?.SetStateError(error);
                     SetStatus($"Backend error: {error}", ErrorRed);
                     RefreshBackendStatus();
                 });
@@ -327,12 +362,14 @@ namespace VoiceSceneBuilder.XR
             if (string.IsNullOrWhiteSpace(transcript))
             {
                 wristHud?.SetIdle();
+                spatialUI?.SetStateIdle();
                 SetStatus("Ready — Hold [Space] to speak or type any 3D object/scenario below.", Color.white);
                 return;
             }
 
             if (backendClient == null || dispatcher == null)
             {
+                spatialUI?.SetStateError("Missing BackendClient or CommandDispatcher.");
                 SetStatus("Missing BackendClient or CommandDispatcher.", ErrorRed);
                 return;
             }
@@ -344,27 +381,89 @@ namespace VoiceSceneBuilder.XR
                 : new List<string>();
 
             wristHud?.SetThinking(transcript);
-            SetStatus($"Building: \"{transcript}\"...", WarnAmber);
+            spatialUI?.SetStateThinking(transcript);
+            SetStatus($"Thinking: \"{transcript}\"...", WarnAmber);
 
             backendClient.ParseCommand(
                 transcript,
                 hitPoint,
                 selectedId,
                 assets,
-                jsonResponse =>
-                {
-                    var outcomes = dispatcher.DispatchJson(jsonResponse, hitPoint, selectedId);
-                    wristHud?.SetDone(transcript);
-                    SetStatus(outcomes.Count > 0 ? $"Done: \"{transcript}\"" : $"No matching action for \"{transcript}\"", outcomes.Count > 0 ? ReadyGreen : WarnAmber);
-                    RefreshBackendStatus();
-                },
+                jsonResponse => ExecuteDispatchedCommands(transcript, jsonResponse, hitPoint, selectedId),
                 error =>
                 {
                     Debug.LogWarning($"[VoiceTrigger] Backend request failed: {error}");
                     wristHud?.SetError(error);
+                    spatialUI?.SetStateError(error);
                     SetStatus($"Backend error: {error}", ErrorRed);
                     RefreshBackendStatus();
                 });
+        }
+
+        private void ExecuteDispatchedCommands(string transcript, string commandsJson, Vector3 hitPoint, string selectedId)
+        {
+            bool generationStarted = false;
+            var outcomes = dispatcher.DispatchJson(
+                commandsJson,
+                hitPoint,
+                selectedId,
+                onGenerationProgress: (prompt, pct) =>
+                {
+                    wristHud?.SetGenerating(prompt, pct);
+                    spatialUI?.SetStateGenerating(prompt, pct);
+                    SetStatus($"Generating 3D \"{prompt}\"... {pct}%", AccentCyan);
+                },
+                onGenerationDone: spawnedId =>
+                {
+                    wristHud?.SetDone(spawnedId);
+                    spatialUI?.SetStateDone($"Spawned: {spawnedId}");
+                    spatialUI?.RefreshLibrary();
+                    SetStatus($"Done: spawned {spawnedId}", ReadyGreen);
+                    RefreshBackendStatus();
+                },
+                onGenerationError: err =>
+                {
+                    Debug.LogWarning($"[VoiceTrigger] 3D generation failed: {err}");
+                    wristHud?.SetError(err);
+                    spatialUI?.SetStateError(err);
+                    SetStatus($"3D generation error: {err}", ErrorRed);
+                    RefreshBackendStatus();
+                });
+
+            for (int i = 0; i < outcomes.Count; i++)
+            {
+                if (outcomes[i].StartsWith("generate_and_spawn_object:started(", StringComparison.Ordinal))
+                {
+                    generationStarted = true;
+                    break;
+                }
+            }
+
+            if (generationStarted)
+            {
+                return;
+            }
+
+            if (outcomes.Count > 0)
+            {
+                wristHud?.SetDone(transcript);
+                spatialUI?.SetStateDone($"\"{transcript}\" -> {outcomes.Count} action(s)");
+                SetStatus($"Heard: \"{transcript}\" -> {outcomes.Count} action(s)", ReadyGreen);
+            }
+            else
+            {
+                wristHud?.SetError("No matching 3D action.");
+                spatialUI?.SetStateError($"No matching action for \"{transcript}\"");
+                SetStatus($"No matching action for \"{transcript}\"", WarnAmber);
+            }
+
+            RefreshBackendStatus();
+        }
+
+        private bool IsAnyInputFocused()
+        {
+            return (promptInputField != null && promptInputField.isFocused)
+                || (spatialUI != null && spatialUI.IsInputFocused);
         }
 
         private string GetSelectedMicDeviceName()
@@ -390,10 +489,14 @@ namespace VoiceSceneBuilder.XR
 
         private void UpdateMicLabel()
         {
-            if (micLabelText == null) return;
             string name = GetSelectedMicDisplayName();
-            if (name.Length > 26) name = name.Substring(0, 23) + "...";
-            micLabelText.text = $"Mic: {name}";
+            if (name.Length > 20) name = name.Substring(0, 17) + "...";
+            string formatted = $"Mic: {name}";
+            spatialUI?.SetMicInfo(formatted);
+            if (micLabelText != null)
+            {
+                micLabelText.text = formatted;
+            }
         }
 
         private float SampleCurrentMicRms()

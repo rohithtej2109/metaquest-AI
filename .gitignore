@@ -25,6 +25,7 @@ unity-project/*.userprefs
 backend/.venv/
 backend/__pycache__/
 backend/.env
+backend/cache/
 *.pyc
 .DS_Store
 Thumbs.db

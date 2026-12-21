@@ -78,6 +78,91 @@ namespace VoiceSceneBuilder.Core
             return SpawnProceduralInternal(objectName, parts, hitPoint, null, recordHistory: true);
         }
 
+        public string RegisterExternalObject(string preferredBaseName, GameObject instance, Vector3 hitPoint, bool recordHistory = true)
+        {
+            if (instance == null) return null;
+
+            string safeBase = SanitizeObjectName(preferredBaseName);
+            string objectId = NextObjectId(safeBase);
+            instance.name = objectId;
+            if (spawnedObjectsParent != null)
+            {
+                instance.transform.SetParent(spawnedObjectsParent, true);
+            }
+
+            EnsureCollider(instance);
+            instance.transform.position = ComputeGroundSnappedPosition(instance, hitPoint);
+
+            _objectsById[objectId] = instance;
+            _assetIdsByObjectId[objectId] = safeBase;
+
+            if (recordHistory && commandHistory != null)
+            {
+                commandHistory.Push(new CommandHistory.UndoRecord
+                {
+                    type = CommandHistory.ActionType.Spawn,
+                    objectId = objectId,
+                    assetId = safeBase
+                });
+            }
+
+            return objectId;
+        }
+
+        public Vector3 SnapPointToGround(Vector3 point, float extraHeight = 0f)
+        {
+            Vector3 rayOrigin = new Vector3(point.x, point.y + groundRaycastHeight, point.z);
+            if (Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit, groundRaycastDistance, groundSnapMask, QueryTriggerInteraction.Ignore))
+            {
+                return new Vector3(point.x, hit.point.y + extraHeight, point.z);
+            }
+            return new Vector3(point.x, point.y + extraHeight, point.z);
+        }
+
+        public int ClearAllSpawned()
+        {
+            int count = 0;
+            var toDestroy = new List<GameObject>(_objectsById.Values);
+            for (int i = 0; i < toDestroy.Count; i++)
+            {
+                if (toDestroy[i] != null)
+                {
+                    Destroy(toDestroy[i]);
+                    count++;
+                }
+            }
+
+            if (spawnedObjectsParent != null)
+            {
+                for (int i = spawnedObjectsParent.childCount - 1; i >= 0; i--)
+                {
+                    Destroy(spawnedObjectsParent.GetChild(i).gameObject);
+                }
+            }
+
+            _objectsById.Clear();
+            _assetIdsByObjectId.Clear();
+            _proceduralByObjectId.Clear();
+            _spawnCounters.Clear();
+            commandHistory?.Clear();
+            return count;
+        }
+
+        private static string SanitizeObjectName(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "generated_model";
+            var sb = new System.Text.StringBuilder();
+            string lower = raw.Trim().ToLowerInvariant();
+            for (int i = 0; i < lower.Length && sb.Length < 28; i++)
+            {
+                char ch = lower[i];
+                if (char.IsLetterOrDigit(ch)) sb.Append(ch);
+                else if (ch == ' ' || ch == '_' || ch == '-') sb.Append('_');
+            }
+            string cleaned = sb.ToString().Trim('_');
+            return string.IsNullOrEmpty(cleaned) ? "generated_model" : cleaned;
+        }
+
         public bool MoveObject(string objectId, Vector3 targetPoint)
         {
             if (!TryGetObject(objectId, out GameObject go)) return false;
