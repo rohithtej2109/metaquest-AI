@@ -268,18 +268,25 @@ namespace VoiceSceneBuilder.XR
                 {
                     backendStatusText.text = "Backend: Offline (start uvicorn on :8000)";
                 }
+                else if (provider3d == "meshy" || provider3d == "tripo")
+                {
+                    string nlp = geminiConfigured ? model : "Local NLP";
+                    backendStatusText.text = $"AI: {provider3d.ToUpperInvariant()} Cloud 3D + {nlp}";
+                }
+                else if (geminiConfigured || provider3d == "gemini_3d")
+                {
+                    backendStatusText.text = $"AI: Gemini 3D Architect ({model})";
+                }
                 else
                 {
-                    string mode3d = mock3d ? "Mock 3D" : (string.IsNullOrEmpty(provider3d) ? "Cloud 3D" : provider3d.ToUpperInvariant());
-                    string nlp = geminiConfigured ? $"Gemini ({model})" : "Local NLP";
-                    backendStatusText.text = $"Cloud: {nlp} + {mode3d}";
+                    backendStatusText.text = "AI: Smart 3D Composer (Local)";
                 }
             }
 
             if (backendStatusDot != null)
             {
                 if (!reachable) backendStatusDot.color = ErrorRed;
-                else if (geminiConfigured) backendStatusDot.color = ReadyGreen;
+                else if (geminiConfigured || provider3d == "meshy" || provider3d == "tripo") backendStatusDot.color = ReadyGreen;
                 else backendStatusDot.color = AccentCyan;
             }
         }

@@ -190,17 +190,20 @@ namespace VoiceSceneBuilder.XR
                     if (backendStatusText != null) backendStatusText.text = "Backend: Offline (start uvicorn on :8000)";
                     if (backendStatusDot != null) backendStatusDot.color = ErrorRed;
                 }
-                else if (!geminiConfigured)
+                else if (provider3d == "meshy" || provider3d == "tripo")
                 {
-                    string mode3d = mock3d ? "Mock 3D" : provider3d.ToUpperInvariant();
-                    if (backendStatusText != null) backendStatusText.text = $"Backend: Local NLP + {mode3d}";
-                    if (backendStatusDot != null) backendStatusDot.color = AccentCyan;
+                    if (backendStatusText != null) backendStatusText.text = $"AI: {provider3d.ToUpperInvariant()} Cloud 3D";
+                    if (backendStatusDot != null) backendStatusDot.color = ReadyGreen;
+                }
+                else if (geminiConfigured || provider3d == "gemini_3d")
+                {
+                    if (backendStatusText != null) backendStatusText.text = $"AI: Gemini 3D ({model})";
+                    if (backendStatusDot != null) backendStatusDot.color = ReadyGreen;
                 }
                 else
                 {
-                    string mode3d = mock3d ? "Mock 3D" : provider3d.ToUpperInvariant();
-                    if (backendStatusText != null) backendStatusText.text = $"Backend: Gemini ({model}) + {mode3d}";
-                    if (backendStatusDot != null) backendStatusDot.color = ReadyGreen;
+                    if (backendStatusText != null) backendStatusText.text = "AI: Smart 3D Composer";
+                    if (backendStatusDot != null) backendStatusDot.color = AccentCyan;
                 }
             });
         }

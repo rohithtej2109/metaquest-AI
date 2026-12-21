@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from google import genai
 
 from local_fallback import parse_command_local, transcribe_audio_fallback
-from providers_3d import JobManager, MODELS_DIR, load_cache_index
+from providers_3d import CACHE_VERSION, JobManager, MODELS_DIR, load_cache_index, resolve_active_provider
 from schemas import (
     Generate3DRequest,
     Generate3DStatus,
@@ -61,8 +61,8 @@ def get_client() -> Optional[genai.Client]:
 def health() -> dict[str, object]:
     load_dotenv(override=True)
     api_key = _resolve_api_key()
-    mock_mode = os.getenv("MOCK_3D_MODE", "true").strip().lower() in ("1", "true", "yes")
-    provider = "mock" if mock_mode else os.getenv("TEXT_TO_3D_PROVIDER", "meshy").strip().lower()
+    provider = resolve_active_provider()
+    mock_mode = provider == "procedural_3d"
     return {
         "status": "ok",
         "gemini_configured": bool(api_key),
@@ -173,8 +173,15 @@ def parse_audio(req: ParseAudioRequest) -> ParseAudioResponse:
 def generate_3d(req: Generate3DRequest, request: Request) -> Generate3DStatus:
     load_dotenv(override=True)
     base_url = str(request.base_url).rstrip("/")
+    model = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
     try:
-        result = job_manager.start_job(req.prompt, base_url, req.estimated_size_meters)
+        result = job_manager.start_job(
+            req.prompt,
+            base_url,
+            req.estimated_size_meters,
+            gemini_client=get_client(),
+            gemini_model=model,
+        )
         return Generate3DStatus(**result)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -213,6 +220,7 @@ def list_library(request: Request) -> dict[str, object]:
             "glb_url": f"{base_url}/models/{entry['filename']}",
         }
         for p_hash, entry in sorted(index.items(), key=lambda kv: kv[1].get("updated_at", 0), reverse=True)
-        if os.path.exists(os.path.join(MODELS_DIR, entry.get("filename", "")))
+        if int(entry.get("cache_version", 1)) >= CACHE_VERSION
+        and os.path.exists(os.path.join(MODELS_DIR, entry.get("filename", "")))
     ]
     return {"generated": generated}

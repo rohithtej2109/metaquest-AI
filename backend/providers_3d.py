@@ -1,4 +1,4 @@
-"""Cloud Text-to-3D provider adapters (Meshy, Tripo3D, and free Mock mode) with cache-first hashing."""
+"""Cloud & AI 3D generation job orchestration (Meshy, Tripo3D, Gemini 3D Architect, Smart Procedural 3D)."""
 
 import hashlib
 import json
@@ -9,9 +9,13 @@ import uuid
 from typing import Any, Optional
 
 import requests
+from google import genai
 
-from glb_mock import write_mock_glb
+from ai_3d_composer import compose_parts_with_gemini
+from glb_builder import compile_parts_to_glb
+from procedural_3d import synthesize_procedural_parts
 
+CACHE_VERSION = 5
 CACHE_DIR = os.path.join(os.path.dirname(__file__), "cache")
 MODELS_DIR = os.path.join(CACHE_DIR, "models")
 CACHE_INDEX_PATH = os.path.join(CACHE_DIR, "model_cache.json")
@@ -43,17 +47,61 @@ def save_cache_entry(prompt_hash: str, prompt: str, filename: str, provider: str
         "normalized": normalize_prompt(prompt),
         "filename": filename,
         "provider": provider,
+        "cache_version": CACHE_VERSION,
         "updated_at": time.time(),
     }
     with open(CACHE_INDEX_PATH, "w", encoding="utf-8") as f:
         json.dump(index, f, indent=2)
 
 
-def get_cached_filename(prompt: str) -> Optional[str]:
+def _valid_env_key(name: str) -> str:
+    val = os.getenv(name, "").strip()
+    if not val or val.startswith("your_") or val == "changeme":
+        return ""
+    return val
+
+
+def resolve_active_provider() -> str:
+    """Resolve the active 3D generation backend without returning stale dummy mocks."""
+    explicit = os.getenv("TEXT_TO_3D_PROVIDER", "auto").strip().lower()
+    mock_flag = os.getenv("MOCK_3D_MODE", "true").strip().lower() in ("1", "true", "yes")
+
+    has_meshy = bool(_valid_env_key("MESHY_API_KEY"))
+    has_tripo = bool(_valid_env_key("TRIPO_API_KEY"))
+    has_gemini = bool(_valid_env_key("GEMINI_API_KEY") or _valid_env_key("GOOGLE_API_KEY"))
+
+    if explicit in ("meshy", "tripo") and not mock_flag:
+        return explicit
+    if explicit == "gemini" and has_gemini:
+        return "gemini_3d"
+    if explicit == "procedural":
+        return "procedural_3d"
+
+    if explicit == "auto":
+        if not mock_flag:
+            if has_meshy:
+                return "meshy"
+            if has_tripo:
+                return "tripo"
+        if has_gemini:
+            return "gemini_3d"
+        return "procedural_3d"
+
+    # Legacy MOCK_3D_MODE=true fallback
+    return "gemini_3d" if has_gemini else "procedural_3d"
+
+
+def get_cached_filename(prompt: str, active_provider: str) -> Optional[str]:
     p_hash = hash_prompt(prompt)
     index = load_cache_index()
     entry = index.get(p_hash)
     if not entry:
+        return None
+    if int(entry.get("cache_version", 1)) < CACHE_VERSION:
+        return None
+    # If user upgraded to a higher-tier provider (e.g. added Gemini/Meshy/Tripo key), don't pin old procedural cache
+    cached_prov = entry.get("provider", "")
+    if cached_prov == "procedural_3d" and active_provider in ("gemini_3d", "meshy", "tripo"):
         return None
     full_path = os.path.join(MODELS_DIR, entry["filename"])
     return entry["filename"] if os.path.exists(full_path) else None
@@ -63,9 +111,18 @@ class JobManager:
     def __init__(self) -> None:
         self._jobs: dict[str, dict[str, Any]] = {}
 
-    def start_job(self, prompt: str, base_url: str, estimated_size_meters: float = 1.0) -> dict[str, Any]:
+    def start_job(
+        self,
+        prompt: str,
+        base_url: str,
+        estimated_size_meters: float = 1.0,
+        gemini_client: Optional[genai.Client] = None,
+        gemini_model: str = "gemini-4-hydrogen",
+    ) -> dict[str, Any]:
+        provider = resolve_active_provider()
         p_hash = hash_prompt(prompt)
-        cached_file = get_cached_filename(prompt)
+
+        cached_file = get_cached_filename(prompt, provider)
         if cached_file:
             job_id = f"cache_{p_hash}"
             job = {
@@ -82,24 +139,35 @@ class JobManager:
             self._jobs[job_id] = job
             return job
 
-        mock_mode = os.getenv("MOCK_3D_MODE", "true").strip().lower() in ("1", "true", "yes")
-        provider = "mock" if mock_mode else os.getenv("TEXT_TO_3D_PROVIDER", "meshy").strip().lower()
         job_id = uuid.uuid4().hex[:12]
 
-        if provider == "mock":
-            filename = f"{p_hash}.glb"
-            write_mock_glb(prompt, os.path.join(MODELS_DIR, filename))
-            save_cache_entry(p_hash, prompt, filename, "mock")
+        if provider in ("gemini_3d", "procedural_3d"):
+            filename = f"v{CACHE_VERSION}_{p_hash}.glb"
+            output_path = os.path.join(MODELS_DIR, filename)
+
+            used_provider = "procedural_3d"
+            parts = None
+            if provider == "gemini_3d" and gemini_client is not None:
+                parts = compose_parts_with_gemini(prompt, gemini_client, gemini_model)
+                if parts:
+                    used_provider = "gemini_3d"
+
+            if not parts:
+                parts = synthesize_procedural_parts(prompt)
+
+            compile_parts_to_glb(prompt, parts, output_path, generator_name=f"SpeechTo3D-XR-{used_provider}")
+            save_cache_entry(p_hash, prompt, filename, used_provider)
+
             job = {
                 "job_id": job_id,
                 "prompt": prompt,
                 "prompt_hash": p_hash,
                 "status": "processing",
-                "progress": 15,
+                "progress": 25,
                 "glb_url": None,
                 "final_glb_url": f"{base_url}/models/{filename}",
                 "cache_hit": False,
-                "provider": "mock",
+                "provider": used_provider,
                 "created_at": time.monotonic(),
                 "estimated_size_meters": estimated_size_meters,
             }
@@ -112,7 +180,7 @@ class JobManager:
         if provider == "tripo":
             return self._start_tripo_job(job_id, prompt, p_hash, base_url, estimated_size_meters)
 
-        raise RuntimeError(f"Unsupported TEXT_TO_3D_PROVIDER '{provider}'. Use 'meshy', 'tripo', or set MOCK_3D_MODE=true.")
+        raise RuntimeError(f"Unsupported TEXT_TO_3D_PROVIDER '{provider}'.")
 
     def get_job(self, job_id: str) -> Optional[dict[str, Any]]:
         job = self._jobs.get(job_id)
@@ -123,12 +191,10 @@ class JobManager:
             return self._public_view(job)
 
         provider = job.get("provider")
-        if provider == "mock":
+        if provider in ("gemini_3d", "procedural_3d", "mock"):
             elapsed = time.monotonic() - job["created_at"]
-            if elapsed < 0.7:
-                job["progress"] = 35
-            elif elapsed < 1.4:
-                job["progress"] = 75
+            if elapsed < 0.45:
+                job["progress"] = 55
             else:
                 job["status"] = "completed"
                 job["progress"] = 100
@@ -144,9 +210,9 @@ class JobManager:
         return self._public_view(job)
 
     def _start_meshy_job(self, job_id: str, prompt: str, p_hash: str, base_url: str, size: float) -> dict[str, Any]:
-        api_key = os.getenv("MESHY_API_KEY", "").strip()
-        if not api_key or api_key == "your_meshy_key_here":
-            raise RuntimeError("MESHY_API_KEY is missing in backend/.env (or set MOCK_3D_MODE=true).")
+        api_key = _valid_env_key("MESHY_API_KEY")
+        if not api_key:
+            raise RuntimeError("MESHY_API_KEY is missing in backend/.env.")
 
         resp = requests.post(
             "https://api.meshy.ai/openapi/v2/text-to-3d",
@@ -174,7 +240,7 @@ class JobManager:
         return self._public_view(job)
 
     def _poll_meshy_job(self, job: dict[str, Any]) -> dict[str, Any]:
-        api_key = os.getenv("MESHY_API_KEY", "").strip()
+        api_key = _valid_env_key("MESHY_API_KEY")
         resp = requests.get(
             f"https://api.meshy.ai/openapi/v2/text-to-3d/{job['remote_id']}",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -202,9 +268,9 @@ class JobManager:
         return self._public_view(job)
 
     def _start_tripo_job(self, job_id: str, prompt: str, p_hash: str, base_url: str, size: float) -> dict[str, Any]:
-        api_key = os.getenv("TRIPO_API_KEY", "").strip()
-        if not api_key or api_key == "your_tripo_key_here":
-            raise RuntimeError("TRIPO_API_KEY is missing in backend/.env (or set MOCK_3D_MODE=true).")
+        api_key = _valid_env_key("TRIPO_API_KEY")
+        if not api_key:
+            raise RuntimeError("TRIPO_API_KEY is missing in backend/.env.")
 
         resp = requests.post(
             "https://api.tripo3d.ai/v2/openapi/task",
@@ -232,7 +298,7 @@ class JobManager:
         return self._public_view(job)
 
     def _poll_tripo_job(self, job: dict[str, Any]) -> dict[str, Any]:
-        api_key = os.getenv("TRIPO_API_KEY", "").strip()
+        api_key = _valid_env_key("TRIPO_API_KEY")
         resp = requests.get(
             f"https://api.tripo3d.ai/v2/openapi/task/{job['remote_id']}",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -262,7 +328,7 @@ class JobManager:
 
     def _download_and_cache(self, url: str, prompt: str, p_hash: str, provider: str) -> str:
         os.makedirs(MODELS_DIR, exist_ok=True)
-        filename = f"{p_hash}.glb"
+        filename = f"v{CACHE_VERSION}_{p_hash}.glb"
         target_path = os.path.join(MODELS_DIR, filename)
         with requests.get(url, stream=True, timeout=60) as r:
             r.raise_for_status()

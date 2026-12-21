@@ -90,8 +90,9 @@ namespace VoiceSceneBuilder.Core
                 instance.transform.SetParent(spawnedObjectsParent, true);
             }
 
+            Vector3 spawnSpot = ResolveFreeGroundSpot(hitPoint);
             EnsureCollider(instance);
-            instance.transform.position = ComputeGroundSnappedPosition(instance, hitPoint);
+            instance.transform.position = ComputeGroundSnappedPosition(instance, spawnSpot, ignoreSpawnedObjects: true);
 
             _objectsById[objectId] = instance;
             _assetIdsByObjectId[objectId] = safeBase;
@@ -348,8 +349,9 @@ namespace VoiceSceneBuilder.Core
             GameObject instance = Instantiate(prefab, hitPoint, Quaternion.identity, spawnedObjectsParent);
             instance.name = objectId;
 
+            Vector3 spawnSpot = ResolveFreeGroundSpot(hitPoint);
             EnsureCollider(instance);
-            instance.transform.position = ComputeGroundSnappedPosition(instance, hitPoint);
+            instance.transform.position = ComputeGroundSnappedPosition(instance, spawnSpot, ignoreSpawnedObjects: true);
 
             _objectsById[objectId] = instance;
             _assetIdsByObjectId[objectId] = assetId;
@@ -538,7 +540,54 @@ namespace VoiceSceneBuilder.Core
             });
         }
 
-        private Vector3 ComputeGroundSnappedPosition(GameObject go, Vector3 referencePoint)
+        private Vector3 ResolveFreeGroundSpot(Vector3 preferredPoint, float minSpacing = 1.6f)
+        {
+            Vector3 floorPoint = SnapPointToGround(preferredPoint, 0f);
+            if (!IsSpotOccupied(floorPoint, minSpacing))
+            {
+                return floorPoint;
+            }
+
+            for (int ring = 1; ring <= 4; ring++)
+            {
+                float radius = ring * 2.2f;
+                for (int step = 0; step < 8; step++)
+                {
+                    float angle = step * (Mathf.PI * 0.25f);
+                    Vector3 candidate = new Vector3(
+                        floorPoint.x + Mathf.Cos(angle) * radius,
+                        floorPoint.y,
+                        floorPoint.z + Mathf.Sin(angle) * radius);
+                    if (!IsSpotOccupied(candidate, minSpacing))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+            return floorPoint;
+        }
+
+        private bool IsSpotOccupied(Vector3 point, float minSpacing)
+        {
+            float minSq = minSpacing * minSpacing;
+            foreach (var kv in _objectsById)
+            {
+                if (kv.Value == null) continue;
+                Vector3 p = kv.Value.transform.position;
+                float dx = p.x - point.x;
+                float dz = p.z - point.z;
+                if (dx * dx + dz * dz < minSq) return true;
+            }
+            return false;
+        }
+
+        private bool IsDescendantOfSpawned(Collider col)
+        {
+            if (col == null || spawnedObjectsParent == null) return false;
+            return col.transform.IsChildOf(spawnedObjectsParent);
+        }
+
+        private Vector3 ComputeGroundSnappedPosition(GameObject go, Vector3 referencePoint, bool ignoreSpawnedObjects = false)
         {
             Collider[] ownColliders = go.GetComponentsInChildren<Collider>(true);
             bool[] prevEnabled = new bool[ownColliders.Length];
@@ -550,9 +599,21 @@ namespace VoiceSceneBuilder.Core
 
             float targetGroundY = referencePoint.y;
             Vector3 rayOrigin = new Vector3(referencePoint.x, referencePoint.y + groundRaycastHeight, referencePoint.z);
-            if (Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit, groundRaycastDistance, groundSnapMask, QueryTriggerInteraction.Ignore))
+            RaycastHit[] hits = Physics.RaycastAll(rayOrigin, Vector3.down, groundRaycastDistance, groundSnapMask, QueryTriggerInteraction.Ignore);
+            float bestY = float.MinValue;
+            bool foundHit = false;
+            for (int i = 0; i < hits.Length; i++)
             {
-                targetGroundY = hit.point.y;
+                if (ignoreSpawnedObjects && IsDescendantOfSpawned(hits[i].collider)) continue;
+                if (hits[i].point.y > bestY)
+                {
+                    bestY = hits[i].point.y;
+                    foundHit = true;
+                }
+            }
+            if (foundHit)
+            {
+                targetGroundY = bestY;
             }
 
             for (int i = 0; i < ownColliders.Length; i++)

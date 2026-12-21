@@ -25,6 +25,11 @@ namespace VoiceSceneBuilder.XR
 
         private bool _usingEditorMouse;
 
+        private void Start()
+        {
+            CurrentHitPoint = new Vector3(0f, 0f, 3.2f);
+        }
+
         private void Reset()
         {
             rayOrigin = transform;
@@ -38,6 +43,16 @@ namespace VoiceSceneBuilder.XR
             if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
             {
                 return;
+            }
+            if (!UnityEngine.XR.XRSettings.isDeviceActive && Mouse.current != null)
+            {
+                Vector2 mPos = Mouse.current.position.ReadValue();
+                // Keep previous/center-stage aim point when mouse is resting at (0,0) or moving toward bottom CommandDock
+                if (mPos.x <= 2f || mPos.y <= Screen.height * 0.22f || mPos.x >= Screen.width - 2f || mPos.y >= Screen.height - 2f)
+                {
+                    if (CurrentHitPoint == Vector3.zero) CurrentHitPoint = new Vector3(0f, 0f, 3.2f);
+                    return;
+                }
             }
 #endif
             Ray ray = GetPointerRay();

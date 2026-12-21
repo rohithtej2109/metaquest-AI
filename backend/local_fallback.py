@@ -122,18 +122,20 @@ def _match_prebuilt(clause: str, available_assets: list[str]) -> Optional[str]:
 
 def _estimate_size_meters(prompt: str) -> float:
     p = prompt.lower()
-    if any(w in p for w in ("mug", "cup", "bottle", "phone", "apple", "book")):
-        return 0.35
-    if any(w in p for w in ("tree", "pine", "oak", "car", "truck", "rocket", "house", "cabin", "building")):
-        return 2.4
-    if any(w in p for w in ("sofa", "couch", "bed", "bookshelf", "desk", "robot")):
-        return 1.5
-    return 1.1
+    if any(w in p for w in ("mug", "cup", "bottle", "phone", "mobile", "smartphone", "tablet", "apple", "book", "laptop", "sword", "trophy", "comb", "bag", "backpack")):
+        return 0.65
+    if any(w in p for w in ("lorry", "semi", "bus", "train", "castle", "bridge", "airplane", "plane", "helicopter", "ship", "tower", "lighthouse", "windmill")):
+        return 2.6
+    if any(w in p for w in ("tree", "pine", "oak", "palm", "car", "lamborghini", "ferrari", "porsche", "supercar", "truck", "van", "rocket", "house", "cabin", "building", "elephant", "dino")):
+        return 2.2
+    if any(w in p for w in ("sofa", "couch", "bed", "bookshelf", "desk", "robot", "piano")):
+        return 1.6
+    return 1.25
 
 
 def _clean_prompt_phrase(clause: str) -> str:
     cleaned = re.sub(
-        r"^\s*(?:please\s+)?(?:spawn|create|add|place|put|make|build|generate|visualize|show)\s+(?:me\s+)?(?:a|an|the)?\s*",
+        r"^\s*(?:please\s+)?(?:spawn|spwan|spwn|create|cretae|add|place|put|make|mak|build|bulid|generate|genrate|generat|visualize|show)\s+(?:me\s+)?(?:a|an|the)?\s*",
         "",
         clause.strip(),
         flags=re.IGNORECASE,
